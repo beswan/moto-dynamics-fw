@@ -37,7 +37,6 @@ static struct adc_channel_cfg adc_cfg = {
 };
 
 static K_SEM_DEFINE(capture_start, 0, 1);
-static K_SEM_DEFINE(capture_done, 0, 1);
 static volatile bool block_ready;
 
 static int adc_read_one(uint16_t *out)
@@ -87,7 +86,6 @@ static void sampler_thread_fn(void *p1, void *p2, void *p3)
         }
 
         block_ready = true;
-        k_sem_give(&capture_done);
     }
 }
 

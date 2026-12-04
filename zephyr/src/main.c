@@ -88,9 +88,9 @@ static const speed_cfg_t speed_cfg = SPEED_CFG_DEFAULT;
 static const dyn_cfg_t dyn_cfg = DYN_CFG_DEFAULT;
 static const float axis_map[3][3] = CFG_IMU_AXIS_MAP;
 
-/* Zephyr's K_MSGQ_DEFINE is static since v3.2 (K_MSGQ_DEFINE_STATIC only
- * changes the section placement), so no extra 'static' here. */
-K_MSGQ_DEFINE(display_q, sizeof(display_msg_t), 2, 4);
+/* K_MSGQ_DEFINE creates a file-scope symbol; the queue is private to this
+ * file, so use K_MSGQ_DEFINE_STATIC (same definition, private linkage). */
+K_MSGQ_DEFINE_STATIC(display_q, sizeof(display_msg_t), 2, 4);
 
 /* Set by the display thread after every completed OLED flush; the control
  * thread only feeds the watchdog while this is recent. */
