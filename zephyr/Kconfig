@@ -1,14 +1,10 @@
 # Kconfig for the moto-dynamics-fw Zephyr application.
+#
+# NOTE: this file is the Kconfig *root* of the application, so it must source
+# Zephyr's Kconfig.zephyr (without this line none of the CONFIG_* symbols
+# used in prj.conf and the board defconfig would be defined). The
+# application's own symbols (CONFIG_MDF_*) live in zephyr/Kconfig.mdf, which
+# is sourced through the module system (see zephyr/module.yml): sourcing
+# them here as well would define them twice.
 
-menu "moto-dynamics-fw"
-
-config MDF_DOPPLER_SOURCE_UART
-	bool "Digital Doppler radar module over UART"
-	default n
-	help
-	  The radar reports speed as text lines over UART0 (D6/D7,
-	  115200 8N1). When disabled, the analog IF front end is used:
-	  the radar IF output is sampled on ADC channel 0 (GPIO26 / D0)
-	  at 10 kHz.
-
-endmenu
+source "Kconfig.zephyr"

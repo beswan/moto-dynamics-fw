@@ -24,8 +24,6 @@ jobs:
   zephyr-build:
     name: Zephyr firmware (${{ matrix.variant }})
     runs-on: ubuntu-latest
-    container:
-      image: zephyrprojectrtos/ci:v0.29.4
     strategy:
       fail-fast: false
       matrix:
@@ -36,17 +34,44 @@ jobs:
             extra_conf: "-DCONFIG_MDF_DOPPLER_SOURCE_UART=y"
     steps:
       - uses: actions/checkout@v4
+
+      # The zephyrprojectrtos/ci container image used previously is ~7.6 GB
+      # and the runner ran out of disk space while pulling it. Build on the
+      # runner itself instead: the toolchain comes from the Zephyr SDK
+      # (installed with "west sdk install", arm toolchain + hosttools only,
+      # ~1 GB), everything else (cmake, ninja, python) is preinstalled.
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup
+          sudo docker image prune -af >/dev/null 2>&1 || true
+          df -h /
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
       - name: Initialise the west workspace
         run: |
-          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          pip install west
+          west --version
           west init -l .
           west update
+
+      - name: Install Zephyr Python dependencies
+        run: pip install -r zephyr/scripts/requirements-base.txt
+
+      - name: Install the Zephyr SDK (arm toolchain)
+        run: west sdk install -t arm-zephyr-eabi --personal-access-token ${{ github.token }}
+
       - name: Build
-        run: west build -p always -b xiao_rp2350/rp2350a/m33_0 zephyr ${{ matrix.extra_conf }}
+        run: west build -p always -d build -b xiao_rp2350/rp2350a/m33_0 zephyr ${{ matrix.extra_conf }}
+
       - name: Collect artefacts
         run: |
           cp build/zephyr/zephyr.uf2 moto-dynamics-fw-${{ matrix.variant }}.uf2
           cp build/zephyr/zephyr.elf moto-dynamics-fw-${{ matrix.variant }}.elf
+
       - uses: actions/upload-artifact@v4
         with:
           name: moto-dynamics-fw-${{ matrix.variant }}

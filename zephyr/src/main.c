@@ -88,7 +88,9 @@ static const speed_cfg_t speed_cfg = SPEED_CFG_DEFAULT;
 static const dyn_cfg_t dyn_cfg = DYN_CFG_DEFAULT;
 static const float axis_map[3][3] = CFG_IMU_AXIS_MAP;
 
-static K_MSGQ_DEFINE(display_q, sizeof(display_msg_t), 2, 4);
+/* Zephyr's K_MSGQ_DEFINE is static since v3.2 (K_MSGQ_DEFINE_STATIC only
+ * changes the section placement), so no extra 'static' here. */
+K_MSGQ_DEFINE(display_q, sizeof(display_msg_t), 2, 4);
 
 /* Set by the display thread after every completed OLED flush; the control
  * thread only feeds the watchdog while this is recent. */
@@ -301,7 +303,7 @@ static void control_thread_fn(void *p1, void *p2, void *p3)
 }
 
 K_THREAD_DEFINE(mdf_control, 4096, control_thread_fn, NULL, NULL, NULL,
-                PRIO_CONTROL, 0, K_FOREVER);
+                PRIO_CONTROL, 0, SYS_FOREVER_MS);
 
 /* ---------------------------- display thread ----------------------------- */
 
@@ -341,7 +343,7 @@ static void display_thread_fn(void *p1, void *p2, void *p3)
 }
 
 K_THREAD_DEFINE(mdf_display, 4096, display_thread_fn, NULL, NULL, NULL,
-                PRIO_DISPLAY, 0, K_FOREVER);
+                PRIO_DISPLAY, 0, SYS_FOREVER_MS);
 
 /* --------------------------------- main ---------------------------------- */
 

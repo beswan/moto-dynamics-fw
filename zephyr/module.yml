@@ -1,0 +1,16 @@
+# Zephyr module metadata for moto-dynamics-fw.
+#
+# This repository is simultaneously a west workspace manifest, the Zephyr
+# module for the application sources (src/) and the Zephyr application
+# (this zephyr/ directory).
+#
+# The default module behaviour would make this directory's Kconfig the
+# module Kconfig (sourced from Zephyr's Kconfig.zephyr via modules/Kconfig).
+# Because that file is the application root Kconfig and already sources
+# Kconfig.zephyr, sourcing it again as a module Kconfig would be recursive.
+# The module Kconfig is therefore a separate file (zephyr/Kconfig.mdf) which
+# only defines the CONFIG_MDF_* symbols, and the application root Kconfig
+# (zephyr/Kconfig) contains nothing but "source Kconfig.zephyr".
+name: moto_dynamics_fw
+build:
+  kconfig: zephyr/Kconfig.mdf

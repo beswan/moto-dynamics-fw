@@ -16,7 +16,7 @@
  * overlap. The sampler waits on capture_start, fills the block, raises
  * "ready"; the 10 Hz loop processes the block and re-arms the capture.
  */
-#include "doppler_analog.h"
+#include "drivers/doppler_analog.h"
 
 #include <math.h>
 
@@ -32,7 +32,8 @@ static struct adc_channel_cfg adc_cfg = {
     .gain = ADC_GAIN_1,
     .reference = ADC_REF_INTERNAL,
     .acquisition_time = ADC_ACQ_TIME_DEFAULT,
-    .resolution = 12,
+    /* Since Zephyr v4.x the sample resolution is configured in
+     * struct adc_sequence (see adc_read_one), not here. */
 };
 
 static K_SEM_DEFINE(capture_start, 0, 1);
@@ -91,7 +92,7 @@ static void sampler_thread_fn(void *p1, void *p2, void *p3)
 }
 
 K_THREAD_DEFINE(mdf_sampler, 1536, sampler_thread_fn, NULL, NULL, NULL,
-                5, 0, K_FOREVER);
+                5, 0, SYS_FOREVER_MS);
 
 bool doppler_analog_init(doppler_analog_t *d, uint16_t *buf, int n, float fs_hz, int fft_size,
                          float hz_per_kmh, float mount_angle_deg, const doppler_band_t *band)

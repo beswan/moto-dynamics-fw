@@ -4,7 +4,7 @@
 # (src/core, src/app and the I2C sensor/display drivers) and replaces the
 # Pico SDK transport layer with Zephyr backends (zephyr/src/*).
 #
-# Build:  west build -b xiao_rp2350/rp2350a/m33 zephyr
+# Build:  west build -b xiao_rp2350/rp2350a/m33_0 zephyr
 # UART variant: add -- -DCONFIG_MDF_DOPPLER_SOURCE_UART=y
 
 cmake_minimum_required(VERSION 3.20.0)
