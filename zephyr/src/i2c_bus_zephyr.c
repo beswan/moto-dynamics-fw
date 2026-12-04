@@ -10,7 +10,7 @@
  *    transfer is bounded by the hardware watchdog of the application
  *    (same safety net as the original firmware).
  */
-#include "i2c_bus.h"
+#include "hal/i2c_bus.h"
 
 #include <errno.h>
 

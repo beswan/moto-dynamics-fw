@@ -1,7 +1,7 @@
 /*
  * Pico SDK API compatibility shim for the Zephyr port of moto-dynamics-fw.
  *
- * The shared drivers (src/drivers/*, config/board_config.h) refer to the Pico
+ * The shared drivers (the files in src/drivers and config/board_config.h) refer to the Pico
  * SDK types i2c_inst_t / i2c0 / i2c1. In the Zephyr build the include path
  * picks this header first, so those names resolve to Zephyr devicetree
  * devices and the transport is implemented on top of the Zephyr I2C API

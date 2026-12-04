@@ -1,5 +1,6 @@
 build/
 build-uart/
+zephyr-build/
 *.uf2
 *.bin
 *.elf

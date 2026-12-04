@@ -86,20 +86,26 @@ tools/run_tests.sh            # needs a host C compiler (cc/gcc/clang)
 CC=/path/to/cc tools/run_tests.sh
 ```
 
-## Zephyr RTOS port (experimental)
+## Zephyr RTOS port
 
-The same firmware is being ported to **Zephyr RTOS** (see `zephyr/`):
+The same firmware also runs on **Zephyr RTOS** (see `zephyr/`). It is built
+and verified in CI, both variants produce `zephyr.uf2` images:
 
 ```sh
-west init -l .                # this repository is the west manifest
-west update
+pip install west                        # plus zephyr/scripts/requirements-base.txt
+west init -l .                          # this repository is the west manifest
+west update                             # clones Zephyr v4.5.0 and the modules
+west sdk install -t arm-zephyr-eabi     # Zephyr SDK 1.0.1 (arm toolchain + hosttools)
 west build -p -b xiao_rp2350/rp2350a/m33_0 zephyr
 # digital UART radar variant:
 west build -p -b xiao_rp2350/rp2350a/m33_0 zephyr -- -DCONFIG_MDF_DOPPLER_SOURCE_UART=y
 west flash --runner uf2       # zephyr/zephyr.uf2 via BOOTSEL
 ```
 
-- Target: Zephyr v4.5.0, Seeed XIAO RP2350 (`xiao_rp2350/rp2350a/m33`).
+Requirements: Python 3.10+ (west, pyelftools, PyYAML, patool, ...), CMake and
+Ninja on PATH; `west sdk install` downloads the toolchain automatically.
+
+- Target: Zephyr v4.5.0, Seeed XIAO RP2350 (`xiao_rp2350/rp2350a/m33_0`).
 - `src/core`, `src/app` and the I2C device drivers are shared between both
   OS builds; only the transport layer differs (`zephyr/src/*` implements the
   I2C bus, the UART radar and the ADC capture on top of the Zephyr APIs).

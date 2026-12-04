@@ -8,7 +8,7 @@
  * doppler_uart_poll() (called at 1 kHz from the control thread) drains that
  * ring and timestamps the traffic.
  */
-#include "doppler_uart.h"
+#include "drivers/doppler_uart.h"
 
 #include <string.h>
 
