@@ -1,0 +1,9 @@
+build/
+build-uart/
+*.uf2
+*.bin
+*.elf
+*.hex
+*.dis
+*.map
+.vscode/
