@@ -108,7 +108,7 @@ void render_dashboard(render_fb_t *fb, const render_status_t *st, const dyn_outp
     }
 
     /* Speed: large digits, three places right-aligned. */
-    char buf[16];
+    char buf[24]; /* worst line: "G -9.99 -99\x01 C -9.99" + NUL = 21 */
     if (spd->valid) {
         const unsigned v = (unsigned)(spd->speed_kmh + 0.5f);
         snprintf(buf, sizeof buf, "%3u", v > 999 ? 999 : v);
