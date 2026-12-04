@@ -2,10 +2,50 @@
 
 #include <math.h>
 
+#ifndef MDF_ZEPHYR_PORT
 #include "hardware/adc.h"
 #include "hardware/dma.h"
 
 #include "../../config/board_config.h"
+#endif
+
+/*
+ * Block estimation is hardware independent (shared by the Pico SDK build and
+ * the Zephyr port); only the capture (init/start/ready) below is backend
+ * specific.
+ */
+void doppler_analog_process_block(doppler_analog_t *d, radar_meas_t *m, uint32_t now_ms)
+{
+    d->n_blocks++;
+    m->t_ms = now_ms;
+    m->snr_db = 0.0f;
+    /* Sensor health: a connected front-end always delivers some noise; a
+     * disconnected or unpowered sensor leaves a flat ADC reading. */
+    float acc = 0.0f;
+    for (int i = 0; i < d->n; i++) {
+        const float x = ((float)d->buf[i] - 2048.0f) * (3.3f / 4095.0f);
+        acc += x * x;
+    }
+    d->rms_v = sqrtf(acc / (float)d->n);
+    d->alive = d->rms_v > 0.003f;
+    if (!d->alive) {
+        d->n_dead++;
+    }
+    if (dsp_is_saturated(d->buf, d->n)) {
+        d->n_saturated++;
+    }
+    if (dsp_doppler_estimate(d->buf, d->n, d->fs_hz, 3.3f, &d->band, &d->fft, &d->last)) {
+        m->valid = true;
+        m->speed_kmh = doppler_hz_to_kmh(d->last.freq_hz, d->hz_per_kmh, d->cos_mount);
+        d->n_valid++;
+    } else {
+        m->valid = false;
+        m->speed_kmh = 0.0f;
+    }
+    m->snr_db = d->last.snr_db;
+}
+
+#ifndef MDF_ZEPHYR_PORT
 
 bool doppler_analog_init(doppler_analog_t *d, uint16_t *buf, int n, float fs_hz, int fft_size,
                          float hz_per_kmh, float mount_angle_deg, const doppler_band_t *band)
@@ -59,32 +99,8 @@ bool doppler_analog_ready(doppler_analog_t *d)
 
 void doppler_analog_result(doppler_analog_t *d, radar_meas_t *m, uint32_t now_ms)
 {
-    d->n_blocks++;
-    m->t_ms = now_ms;
-    m->snr_db = 0.0f;
-    /* Sensor health: a connected front-end always delivers some noise; a
-     * disconnected or unpowered sensor leaves a flat ADC reading. */
-    float acc = 0.0f;
-    for (int i = 0; i < d->n; i++) {
-        const float x = ((float)d->buf[i] - 2048.0f) * (3.3f / 4095.0f);
-        acc += x * x;
-    }
-    d->rms_v = sqrtf(acc / (float)d->n);
-    d->alive = d->rms_v > 0.003f;
-    if (!d->alive) {
-        d->n_dead++;
-    }
-    if (dsp_is_saturated(d->buf, d->n)) {
-        d->n_saturated++;
-    }
-    if (dsp_doppler_estimate(d->buf, d->n, d->fs_hz, 3.3f, &d->band, &d->fft, &d->last)) {
-        m->valid = true;
-        m->speed_kmh = doppler_hz_to_kmh(d->last.freq_hz, d->hz_per_kmh, d->cos_mount);
-        d->n_valid++;
-    } else {
-        m->valid = false;
-        m->speed_kmh = 0.0f;
-    }
-    m->snr_db = d->last.snr_db;
+    doppler_analog_process_block(d, m, now_ms);
     doppler_analog_start(d);
 }
+
+#endif /* !MDF_ZEPHYR_PORT */
