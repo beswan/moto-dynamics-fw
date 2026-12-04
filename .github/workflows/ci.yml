@@ -59,7 +59,7 @@ jobs:
           west update
 
       - name: Install Zephyr Python dependencies
-        run: pip install -r zephyr/scripts/requirements-base.txt
+        run: pip install -r "$(west topdir)/zephyr/scripts/requirements-base.txt"
 
       - name: Install the Zephyr SDK (arm toolchain)
         run: west sdk install -t arm-zephyr-eabi --personal-access-token ${{ github.token }}
