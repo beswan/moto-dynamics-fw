@@ -160,9 +160,22 @@ void render_dashboard(render_fb_t *fb, const render_status_t *st, const dyn_outp
     }
     render_text(fb, 74, 41, buf, 1);
 
+    /* Combined acceleration (gravity + linear, as measured by the IMU):
+     * magnitude in g and direction as the tilt from the bike's vertical. */
+    if (dyn->valid) {
+        char gbuf[10], dir[8], cbuf[10];
+        snprintf(gbuf, sizeof gbuf, "%.2f", (double)dyn->g_mag);
+        fmt_signed(dir, sizeof dir, clampf(dyn->g_dir_deg, -99.0f, 99.0f), 2, 0);
+        fmt_signed(cbuf, sizeof cbuf, clampf(dyn->g_lat, -9.99f, 9.99f), 4, 2);
+        snprintf(buf, sizeof buf, "G %s %s\x01 C %s", gbuf, dir, cbuf);
+    } else {
+        snprintf(buf, sizeof buf, "G --.- --\x01 C --.-");
+    }
+    render_text(fb, 0, 44, buf, 1);
+
     /* Acceleration bars: L = longitudinal (+ right = accelerating), C = cornering (+ right). */
-    render_text(fb, 0, 47, "L", 1);
-    centered_bar(fb, 8, 48, 120, 6, dyn->valid ? dyn->g_long / 1.5f : 0.0f, 0.0f);
-    render_text(fb, 0, 56, "C", 1);
-    centered_bar(fb, 8, 57, 120, 6, dyn->valid ? dyn->g_lat / 1.5f : 0.0f, 0.0f);
+    render_text(fb, 0, 52, "L", 1);
+    centered_bar(fb, 8, 52, 120, 5, dyn->valid ? dyn->g_long / 1.5f : 0.0f, 0.0f);
+    render_text(fb, 0, 59, "C", 1);
+    centered_bar(fb, 8, 59, 120, 5, dyn->valid ? dyn->g_lat / 1.5f : 0.0f, 0.0f);
 }

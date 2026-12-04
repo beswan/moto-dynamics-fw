@@ -1,0 +1,16 @@
+# West manifest for moto-dynamics-fw.
+#
+# The repository itself is the west workspace manifest (`west init -l .`),
+# which makes the Zephyr module set fully reproducible for local builds and
+# the GitHub Actions CI (revision pinned to a release tag).
+#
+# Build:  west update
+#         west build -b xiao_rp2350/rp2350a/m33_0 zephyr
+manifest:
+  projects:
+    - name: zephyr
+      url: https://github.com/zephyrproject-rtos/zephyr
+      revision: v4.5.0
+      import: true
+  self:
+    path: moto-dynamics-fw

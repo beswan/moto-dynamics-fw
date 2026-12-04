@@ -16,7 +16,7 @@
 #include "hardware/uart.h"
 
 #define CFG_FW_NAME "moto-dynamics-fw"
-#define CFG_FW_VERSION "0.1.0"
+#define CFG_FW_VERSION "0.2.0"
 
 /* ---------------- Onboard IMU: LSM6DS3TR-C on I2C0 (D14 SDA / D13 SCL) -------- */
 #define CFG_IMU_I2C            i2c0

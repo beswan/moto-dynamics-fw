@@ -44,4 +44,8 @@ bool doppler_analog_ready(doppler_analog_t *d);
 /* Estimates the tone in the captured block, writes a measurement and starts the next block. */
 void doppler_analog_result(doppler_analog_t *d, radar_meas_t *m, uint32_t now_ms);
 
+/* Hardware-independent estimation of a fully captured block (no restart).
+ * Shared by all capture backends. */
+void doppler_analog_process_block(doppler_analog_t *d, radar_meas_t *m, uint32_t now_ms);
+
 #endif /* MDF_DRIVERS_DOPPLER_ANALOG_H */

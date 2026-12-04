@@ -228,12 +228,18 @@ static void test_dynamics_static(void)
     CHECK_NEAR(d.out.pitch_deg, 0.0f, 0.1f);
     CHECK_NEAR(d.out.g_long, 0.0f, 0.01f);
     CHECK_NEAR(d.out.g_lat, 0.0f, 0.01f);
+    /* combined vector: 1 g straight up */
+    CHECK_NEAR(d.out.g_mag, 1.0f, 0.02f);
+    CHECK_NEAR(d.out.g_dir_deg, 0.0f, 1.0f);
 
     /* parked leaning 20 deg to the right: gravity appears on +y (left) and +z */
     const float phi = 20.0f * 3.14159265f / 180.0f;
     imu_sample_t s = { 0.0f, MDF_GRAVITY * sinf(phi), MDF_GRAVITY * cosf(phi), 0.0f, 0.0f, 0.0f };
     run(&d, s, 0.0f, 300);
     CHECK_NEAR(d.out.roll_deg, 20.0f, 0.5f);
+    /* ... the combined vector still weighs 1 g but tilts to the left (-y) */
+    CHECK_NEAR(d.out.g_mag, 1.0f, 0.02f);
+    CHECK_NEAR(d.out.g_dir_deg, -20.0f, 1.0f);
 
     /* parked nose-up 5 deg on a slope */
     const float th = 5.0f * 3.14159265f / 180.0f;
@@ -274,6 +280,9 @@ static void test_dynamics_cornering(void)
     CHECK_NEAR(d.out.roll_deg, 30.0f, 1.0f);
     CHECK_NEAR(d.out.g_lat, a_lat / MDF_GRAVITY, 0.03f);
     CHECK_NEAR(d.out.yaw_rate_dps, a_lat / v * 57.29578f, 0.5f);
+    /* steady corner: combined force is aligned with the leaned bike z axis */
+    CHECK_NEAR(d.out.g_dir_deg, 0.0f, 1.5f);
+    CHECK_NEAR(d.out.g_mag, cosf(phi) + sinf(phi) * sinf(phi) / cosf(phi), 0.02f);
     /* peaks */
     dynamics_output(&d, 0.1f);
     CHECK_NEAR(d.out.roll_peak_deg, d.out.roll_deg, 0.01f);
@@ -306,7 +315,7 @@ static void test_render(void)
     printf("test_render\n");
     render_fb_t fb;
     render_status_t st = { true, true, true };
-    dyn_output_t dyn = { .valid = true, .roll_deg = -12.0f, .pitch_deg = 2.0f, .yaw_rate_dps = 8.0f, .g_long = -0.4f, .g_lat = 0.3f };
+    dyn_output_t dyn = { .valid = true, .roll_deg = -12.0f, .pitch_deg = 2.0f, .yaw_rate_dps = 8.0f, .g_long = -0.4f, .g_lat = 0.3f, .g_mag = 1.12f, .g_dir_deg = -12.0f };
     speed_tracker_t spd;
     speed_tracker_init(&spd, &(speed_cfg_t)SPEED_CFG_DEFAULT);
     spd.valid = true;
@@ -314,6 +323,22 @@ static void test_render(void)
     render_dashboard(&fb, &st, &dyn, &spd);
     const int n = count_pixels(&fb);
     CHECK(n > 200 && n < 4096);
+    /* G readout line (rows 44..50, pages 5-6) is drawn and shows the values */
+    int grow = 0;
+    for (int p = 5; p <= 6; p++) for (int c = 0; c < 120; c++) grow += __builtin_popcount(fb.fb[p * 128 + c]);
+    CHECK(grow > 30);
+    /* bottom L/C bars (rows 52..63, pages 6-7) are present */
+    int bars = 0;
+    for (int p = 6; p <= 7; p++) for (int c = 8; c < 128; c++) bars += __builtin_popcount(fb.fb[p * 128 + c]);
+    CHECK(bars > 100);
+    /* a different combined-acceleration magnitude changes the G line */
+    dyn.g_mag = 1.37f;
+    dyn.g_dir_deg = 6.0f;
+    render_fb_t fbg;
+    render_dashboard(&fbg, &st, &dyn, &spd);
+    CHECK(memcmp(fb.fb, fbg.fb, sizeof fb.fb) != 0);
+    dyn.g_mag = 1.12f;
+    dyn.g_dir_deg = -12.0f;
     /* speed digits occupy the left 72 px and rows 10..37 */
     int left = 0;
     for (int p = 1; p <= 4; p++) for (int c = 0; c < 72; c++) left += __builtin_popcount(fb.fb[p * 128 + c]);

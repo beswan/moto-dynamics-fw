@@ -117,6 +117,13 @@ void dynamics_update(dynamics_t *d, const imu_sample_t *s, float speed_mps,
     o->yaw_rate_dps = biquad_run(&d->rf, r) * RAD_TO_DEG;
     o->g_long = g_long;
     o->g_lat = g_lat;
+    /* Combined acceleration vector (gravity + linear acceleration = what the
+     * accelerometer measures): magnitude and direction. Displayed on the
+     * dashboard as the "G" readout; direction is the tilt of the vector from
+     * the bike's vertical axis, + = pushed to the right (outward in a left
+     * turn), 0 deg = aligned with the bike z axis. */
+    o->g_mag = amag / MDF_GRAVITY;
+    o->g_dir_deg = atan2f(-ay, az) * RAD_TO_DEG;
     o->still = still;
     /* The attitude solution is meaningless if the accelerometers are saturated
      * or dead (e.g. 0 g when falling / disconnected). */

@@ -50,6 +50,9 @@ typedef struct {
     float roll_rate_dps;
     float g_long;      /* longitudinal acceleration, + forward [g] */
     float g_lat;       /* + to the right [g] */
+    float g_mag;       /* |gravity + linear acceleration| (measured specific force) [g] */
+    float g_dir_deg;   /* direction of that vector: tilt from the body +z (up) axis,
+                          + = tilted to the right (-y), 0 = straight "up" [deg] */
     bool valid;
     bool still;
     /* peak-hold values, decay slowly */

@@ -39,7 +39,17 @@ Mount the board with the USB-C connector pointing forward; the IMU axis map
 
 Only **one** radar input is compiled in at a time — see *Build* below.
 
-## Build
+## Dashboard (what the OLED shows)
+
+| Item | Where on the 128x64 screen |
+|---|---|
+| **Speed** | Large digits, left (KM/H) |
+| **Lean angle (roll)** + pitch / yaw-rate | "LEAN" column, right |
+| **Lateral acceleration** | "C" bar (numeric in the G line) |
+| **Longitudinal acceleration** | "L" bar |
+| **Combined acceleration** (gravity + linear, i.e. the vector the IMU measures): magnitude in g and its direction as the tilt from the bike's vertical (0° = straight "up", + = pushed to the right) | "G m.mm ±dd°" line, bottom |
+
+## Build (Pico SDK, stand-alone)
 
 Requirements: `arm-none-eabi-gcc`, CMake >= 3.20, Ninja, Python 3, and the
 [Raspberry Pi Pico SDK](https://github.com/raspberrypi/pico-sdk) (tested with 2.3.1).
@@ -75,6 +85,35 @@ rendering logic are covered by host unit tests (no hardware needed):
 tools/run_tests.sh            # needs a host C compiler (cc/gcc/clang)
 CC=/path/to/cc tools/run_tests.sh
 ```
+
+## Zephyr RTOS port (experimental)
+
+The same firmware is being ported to **Zephyr RTOS** (see `zephyr/`):
+
+```sh
+west init -l .                # this repository is the west manifest
+west update
+west build -p -b xiao_rp2350/rp2350a/m33_0 zephyr
+# digital UART radar variant:
+west build -p -b xiao_rp2350/rp2350a/m33_0 zephyr -- -DCONFIG_MDF_DOPPLER_SOURCE_UART=y
+west flash --runner uf2       # zephyr/zephyr.uf2 via BOOTSEL
+```
+
+- Target: Zephyr v4.5.0, Seeed XIAO RP2350 (`xiao_rp2350/rp2350a/m33`).
+- `src/core`, `src/app` and the I2C device drivers are shared between both
+  OS builds; only the transport layer differs (`zephyr/src/*` implements the
+  I2C bus, the UART radar and the ADC capture on top of the Zephyr APIs).
+- Architecture: 1 kHz control thread (IMU FIFO → 100 Hz estimator → 10 Hz
+  radar/display publication), 10 Hz display thread, and a paced 10 kHz
+  sampling thread for the analog radar. The watchdog is fed only while both
+  the control and the display thread keep cycling.
+- The debug console is on **UART1** (GPIO20/21) in the Zephyr port.
+- Known limitation (port v0.1): the analog radar front end is sampled by a
+  busy-wait-paced thread instead of ADC+DMA (the Zephyr RP2350 ADC driver
+  has no equivalent pacing API), which fully loads the CPU while capturing.
+  A PIO/timer-triggered capture is the follow-up.
+- CI (`.github/workflows/ci.yml`) builds both variants and runs the host
+  unit tests on every push.
 
 ## Configuration
 

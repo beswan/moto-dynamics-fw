@@ -1,0 +1,56 @@
+name: ci
+
+on:
+  push:
+    paths:
+      - "src/**"
+      - "config/**"
+      - "zephyr/**"
+      - "tests/**"
+      - "west.yml"
+      - ".github/workflows/ci.yml"
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  host-tests:
+    name: Host unit tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and run the host tests
+        run: tools/run_tests.sh
+
+  zephyr-build:
+    name: Zephyr firmware (${{ matrix.variant }})
+    runs-on: ubuntu-latest
+    container:
+      image: zephyrprojectrtos/ci:v0.29.4
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - variant: analog
+            extra_conf: ""
+          - variant: uart
+            extra_conf: "-DCONFIG_MDF_DOPPLER_SOURCE_UART=y"
+    steps:
+      - uses: actions/checkout@v4
+      - name: Initialise the west workspace
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          west init -l .
+          west update
+      - name: Build
+        run: west build -p always -b xiao_rp2350/rp2350a/m33_0 zephyr ${{ matrix.extra_conf }}
+      - name: Collect artefacts
+        run: |
+          cp build/zephyr/zephyr.uf2 moto-dynamics-fw-${{ matrix.variant }}.uf2
+          cp build/zephyr/zephyr.elf moto-dynamics-fw-${{ matrix.variant }}.elf
+      - uses: actions/upload-artifact@v4
+        with:
+          name: moto-dynamics-fw-${{ matrix.variant }}
+          path: |
+            moto-dynamics-fw-${{ matrix.variant }}.uf2
+            moto-dynamics-fw-${{ matrix.variant }}.elf
+          if-no-files-found: error
