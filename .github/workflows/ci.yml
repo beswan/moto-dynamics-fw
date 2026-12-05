@@ -7,6 +7,7 @@ on:
       - "config/**"
       - "zephyr/**"
       - "tests/**"
+      - "tools/**"
       - "west.yml"
       - ".github/workflows/ci.yml"
   pull_request:
@@ -18,7 +19,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Build and run the host tests
+      - name: Build and run the host C++20 tests
         run: tools/run_tests.sh
 
   zephyr-build:
@@ -35,11 +36,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      # The zephyrprojectrtos/ci container image used previously is ~7.6 GB
-      # and the runner ran out of disk space while pulling it. Build on the
-      # runner itself instead: the toolchain comes from the Zephyr SDK
-      # (installed with "west sdk install", arm toolchain + hosttools only,
-      # ~1 GB), everything else (cmake, ninja, python) is preinstalled.
+      # Avoid pulling multi-GB Docker images on GitHub runners; install only the
+      # arm-zephyr-eabi SDK toolchain locally.
       - name: Free disk space
         run: |
           sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup
