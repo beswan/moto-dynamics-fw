@@ -32,7 +32,7 @@ enum class Reg : uint8_t {
 // - CTRL1_XL: ODR_XL=0111 (833 Hz), FS_XL=10 (+/-4 g, 0.122 mg/LSB).
 //   On TR-C (0x6A), bit 1 (LPF1_BW_SEL)=1 selects the narrower digital LPF1 bandwidth option;
 //   bit 0 (BW0_XL)=0 applies only at ODR >= 1.67 kHz.
-//   On plain LSM6DS3 (0x69), bits [1:0]=11 select 50 Hz anti-aliasing LPF.
+//   On plain LSM6DS3 (0x69), CTRL4_C[7]=1 (XL_BW_SCAL_ODR) enables CTRL1_XL[1:0]=11 (50 Hz LPF).
 inline constexpr uint8_t kCtrl1XlPlain = 0x7BU;
 inline constexpr uint8_t kCtrl1XlTrC = 0x7AU;
 // - CTRL2_G: ODR_G=0111 (833 Hz), FS_G=01 (+/-500 dps, 17.5 mdps/LSB).
@@ -175,12 +175,12 @@ bool Lsm6ds3Imu::init() noexcept
     const bool is_trc = (who_am_i_ == kWhoAmITrC);
     const ExpectedRegs expected{
         // LSM6DS3TR-C (DocID030071): 11-bit FTH, STOP_ON_FTH = FIFO_CTRL4[7].
-        // Plain LSM6DS3 (DocID026899 / lsm6ds3_reg.h): 12-bit FTH, STOP_ON_FTH = CTRL4_C[0] (SIM is CTRL3_C[3]).
+        // Plain LSM6DS3 (DocID026899 / lsm6ds3_reg.h): 12-bit FTH, CTRL4_C[7]=XL_BW_SCAL_ODR | CTRL4_C[0]=STOP_ON_FTH (SIM is CTRL3_C[3]).
         .fth_lo = static_cast<uint8_t>(kFifoWatermarkWords & 0xFFU),
         .fth_hi = static_cast<uint8_t>((kFifoWatermarkWords >> 8U) & (is_trc ? 0x07U : 0x0FU)),
         .fifo_ctrl4 = static_cast<uint8_t>(is_trc ? 0x80U : 0x00U),
         .ctrl1_xl = is_trc ? kCtrl1XlTrC : kCtrl1XlPlain,
-        .ctrl4_c = static_cast<uint8_t>(is_trc ? 0x00U : 0x01U),
+        .ctrl4_c = static_cast<uint8_t>(is_trc ? 0x00U : 0x81U),
         .ctrl6_c = 0x00U,
     };
 

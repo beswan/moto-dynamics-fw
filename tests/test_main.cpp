@@ -629,6 +629,11 @@ void testImuDecimatorStepAndAnalogProcessor()
     const auto zero_fs_meas = proc.processBlock(samples, 0.0f, 100U, 0U, 875U);
     CHECK(!zero_fs_meas.valid && proc.timingInvalidCount() == 3U);
 
+    // Lowered measured fs clamps upper search band below 0.49*measured_fs (above 4214 Hz rejected)
+    genTone(samples, 8600.0f, 4260.0f, 0.5f, 0.005f, 1.65f);
+    const auto nyq_clamp_meas = proc.processBlock(samples, 8600.0f, 100U, 0U, 890U);
+    CHECK(!nyq_clamp_meas.valid);
+
     for (size_t i = 0U; i < samples.size(); ++i) {
         if ((i % 10U) == 0U) {
             samples[i] = 4095U;
@@ -784,7 +789,7 @@ void testMockedDrivers()
     CHECK(imu.init());
     CHECK(imu.whoAmI() == 0x69U);
     CHECK(imu_bus.regs[0x10U] == 0x7BU);
-    CHECK(imu_bus.regs[0x13U] == 0x01U);
+    CHECK(imu_bus.regs[0x13U] == 0x81U); // CTRL4_C: XL_BW_SCAL_ODR (bit 7) | STOP_ON_FTH (bit 0)
 
     imu_bus.broken_ = true;
     CHECK(!imu.isHealthy());

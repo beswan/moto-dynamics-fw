@@ -3,6 +3,7 @@
  */
 #pragma once
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <span>
@@ -137,7 +138,10 @@ public:
             return meas;
         }
 
-        if (estimator_.estimate(samples, h.effective_fs_hz, cfg_.full_scale_v, cfg_.band, last_)) {
+        core::DopplerBand eff_band = cfg_.band;
+        eff_band.f_max_hz = std::min(eff_band.f_max_hz, 0.49f * h.effective_fs_hz);
+        if (eff_band.f_max_hz > eff_band.f_min_hz &&
+            estimator_.estimate(samples, h.effective_fs_hz, cfg_.full_scale_v, eff_band, last_)) {
             const float kmh = core::dopplerHzToKmh(last_.freq_hz, cfg_.hz_per_kmh, cos_mount_);
             if (std::isfinite(kmh) && kmh >= 0.0f && kmh <= core::kMaxValidSpeedKmh) {
                 meas.valid = true;

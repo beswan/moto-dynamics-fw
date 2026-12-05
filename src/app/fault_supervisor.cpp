@@ -70,7 +70,9 @@ SupervisionResult FaultSupervisor::tick(uint32_t now_ms) noexcept
     prev_imu_errors_ = cur_imu_errors;
 
     const uint32_t cur_imu_samples = imu_.sampleCount();
-    const uint32_t delta_imu_samples = cur_imu_samples - prev_imu_samples_;
+    const uint32_t delta_imu_samples =
+        (cur_imu_samples >= prev_imu_samples_) ? (cur_imu_samples - prev_imu_samples_)
+                                               : cur_imu_samples;
     prev_imu_samples_ = cur_imu_samples;
     if (imu_.isHealthy() && delta_imu_samples == 0U) {
         ++imu_stale_ticks_;
@@ -88,10 +90,10 @@ SupervisionResult FaultSupervisor::tick(uint32_t now_ms) noexcept
         if (imu_.init()) {
             res.imu_reinitialized = true;
             prev_imu_errors_ = imu_.errorCount();
-            prev_imu_samples_ = imu_.sampleCount();
             imu_stale_ticks_ = 0U;
             ++reinit_count_;
         }
+        prev_imu_samples_ = imu_.sampleCount();
     }
 
     if (doppler_.isReady() && doppler_.isHealthy()) {
