@@ -22,6 +22,8 @@ struct ImuSample {
 
 class ImuDecimator {
 public:
+    /// Mapping matrix from raw sensor axes to right-handed FLU body frame (x forward, y left, z up).
+    /// Determinant sign preserves axial-vector (gyro) handedness across improper reflections.
     using AxisMap = std::array<std::array<float, 3>, 3>;
     static constexpr int kMaxWindowSamples = 64;
 
@@ -33,12 +35,14 @@ public:
     void reset() noexcept;
 
     [[nodiscard]] int pendingCount() const noexcept { return count_; }
+    [[nodiscard]] uint32_t droppedCount() const noexcept { return dropped_samples_; }
 
 private:
     AxisMap axis_map_{{{1.0f, 0.0f, 0.0f}, {0.0f, 1.0f, 0.0f}, {0.0f, 0.0f, 1.0f}}};
     core::ImuScale scale_{};
     std::array<float, 6> sum_{};
     int count_{0};
+    uint32_t dropped_samples_{0U};
     std::array<std::array<float, 6>, 3> hist_{};
     int hist_n_{0};
 };

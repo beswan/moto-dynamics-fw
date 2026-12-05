@@ -30,7 +30,10 @@ bool ZephyrUartDopplerSensor::init() noexcept
     uart_irq_rx_disable(uart_dev_);
     rx_ring_.clear();
     rx_overflow_.store(false, std::memory_order_relaxed);
+    uart_fault_.store(false, std::memory_order_relaxed);
     dropped_bytes_.store(0U, std::memory_order_relaxed);
+    uart_errs_.store(0U, std::memory_order_relaxed);
+    consecutive_rx_errs_.store(0U, std::memory_order_relaxed);
 
     if (uart_irq_callback_user_data_set(uart_dev_, &ZephyrUartDopplerSensor::isrEntry, this) != 0) {
         return false;
@@ -51,12 +54,20 @@ void ZephyrUartDopplerSensor::isrEntry(const struct device* dev, void* user_data
 void ZephyrUartDopplerSensor::handleRxIsr(const struct device* dev) noexcept
 {
     uart_irq_update(dev);
+    if (uart_err_check(dev) > 0) {
+        uart_errs_.fetch_add(1U, std::memory_order_relaxed);
+        if (consecutive_rx_errs_.fetch_add(1U, std::memory_order_relaxed) + 1U >= 16U) {
+            uart_fault_.store(true, std::memory_order_release);
+        }
+        rx_overflow_.store(true, std::memory_order_release);
+    }
     while (uart_irq_rx_ready(dev)) {
         std::array<uint8_t, 32> chunk{};
         const int n = uart_fifo_read(dev, chunk.data(), static_cast<int>(chunk.size()));
         if (n <= 0) {
             break;
         }
+        consecutive_rx_errs_.store(0U, std::memory_order_relaxed);
         for (int i = 0; i < n; ++i) {
             if (!rx_ring_.push(chunk[static_cast<size_t>(i)])) {
                 rx_overflow_.store(true, std::memory_order_release);

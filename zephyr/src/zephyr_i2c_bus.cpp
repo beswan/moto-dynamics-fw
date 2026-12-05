@@ -17,9 +17,10 @@ void ZephyrI2cBus::recover() noexcept
     if (dev_ == nullptr || !device_is_ready(dev_)) {
         return;
     }
-    (void)i2c_recover_bus(dev_);
+    const int rec_rc = i2c_recover_bus(dev_);
     const uint32_t speed = (baud_hz_ >= 400000U) ? I2C_SPEED_FAST : I2C_SPEED_STANDARD;
-    if (i2c_configure(dev_, I2C_MODE_CONTROLLER | I2C_SPEED_SET(speed)) == 0) {
+    const int cfg_rc = i2c_configure(dev_, I2C_MODE_CONTROLLER | I2C_SPEED_SET(speed));
+    if (rec_rc == 0 && cfg_rc == 0) {
         ++n_recovers_;
     }
 }
@@ -113,9 +114,9 @@ bool ZephyrI2cBus::probe(uint8_t addr) noexcept
         recordResult(false);
         return false;
     }
-    const uint8_t probe_byte = 0U;
-    if (i2c_write(dev_, &probe_byte, 1U, addr) != 0) {
-        recover();
+    uint8_t dummy = 0U;
+    if (i2c_read(dev_, &dummy, 1U, addr) != 0) {
+        // Unpopulated candidate addresses NACK legitimately during discovery.
         return false;
     }
     recordResult(true);

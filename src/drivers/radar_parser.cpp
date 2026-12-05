@@ -3,8 +3,55 @@
 #include <cctype>
 #include <cmath>
 #include <cstdlib>
+#include <cstring>
 
 namespace mdf::drivers {
+
+namespace {
+
+[[nodiscard]] std::string_view extractSpeedPayload(std::string_view line) noexcept
+{
+    std::string_view payload{};
+    if (!line.empty() && line.front() == '$') {
+        const size_t star = line.find('*');
+        if (star == std::string_view::npos) {
+            return {};
+        }
+        const std::string_view body = line.substr(0U, star);
+        const size_t comma = body.find(',');
+        if (comma == std::string_view::npos) {
+            return {};
+        }
+        payload = body.substr(comma + 1U);
+        const size_t next_comma = payload.find(',');
+        if (next_comma != std::string_view::npos) {
+            payload = payload.substr(0U, next_comma);
+        }
+    } else if (const size_t delim = line.find_first_of("=:");
+               delim != std::string_view::npos) {
+        payload = line.substr(delim + 1U);
+    } else {
+        payload = line;
+    }
+
+    while (!payload.empty() && (payload.front() == ' ' || payload.front() == '\t')) {
+        payload.remove_prefix(1U);
+    }
+    return payload;
+}
+
+[[nodiscard]] bool hasValidUnitSuffix(std::string_view tail) noexcept
+{
+    for (const char ch : tail) {
+        const auto uc = static_cast<unsigned char>(ch);
+        if (ch != ' ' && ch != '\t' && ch != '/' && !std::isalpha(uc)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+} // namespace
 
 void RadarFrameParser::reset() noexcept
 {
@@ -84,19 +131,27 @@ std::optional<float> RadarFrameParser::feed(char c, float unit_to_kmh) noexcept
         return std::nullopt;
     }
 
-    const char* q = buf_.data();
-    while (*q != '\0' && !(*q >= '0' && *q <= '9') && *q != '-' && *q != '+') {
-        ++q;
+    const std::string_view payload = extractSpeedPayload(line);
+    if (payload.empty() || payload.size() >= kLineMax) {
+        ++lines_bad_;
+        return std::nullopt;
     }
-    if (*q == '\0') {
+    const char first = payload.front();
+    if (!((first >= '0' && first <= '9') || first == '+')) {
         ++lines_bad_;
         return std::nullopt;
     }
 
+    std::array<char, kLineMax> tmp{};
+    std::memcpy(tmp.data(), payload.data(), payload.size());
+    tmp[payload.size()] = '\0';
+
     char* end = nullptr;
-    const float v = std::strtof(q, &end);
+    const float v = std::strtof(tmp.data(), &end);
+    const size_t consumed = static_cast<size_t>(end - tmp.data());
     const float speed_kmh = v * unit_to_kmh;
-    if (end == q || !std::isfinite(speed_kmh) || v < 0.0f || unit_to_kmh <= 0.0f ||
+    if (end == tmp.data() || !hasValidUnitSuffix(payload.substr(consumed)) ||
+        !std::isfinite(speed_kmh) || v < 0.0f || unit_to_kmh <= 0.0f ||
         speed_kmh > core::kMaxValidSpeedKmh) {
         ++lines_bad_;
         return std::nullopt;

@@ -26,10 +26,15 @@ public:
     [[nodiscard]] core::DopplerTickSample takeSample(uint32_t now_ms) noexcept override;
 
     [[nodiscard]] bool isReady() const noexcept override { return ready_; }
+    [[nodiscard]] bool isHealthy() const noexcept override
+    {
+        return ready_ && !uart_fault_.load(std::memory_order_acquire);
+    }
     [[nodiscard]] bool isAlive() const noexcept override { return alive_; }
     [[nodiscard]] uint32_t faultCount() const noexcept override
     {
-        return droppedByteCount() + parser_.linesBad();
+        return droppedByteCount() + parser_.linesBad() +
+               uart_errs_.load(std::memory_order_relaxed);
     }
 
     [[nodiscard]] uint32_t byteCount() const noexcept { return n_bytes_; }
@@ -49,7 +54,10 @@ private:
     drivers::RadarFrameParser parser_{};
     core::RadarMeasurement pending_{};
     std::atomic<bool> rx_overflow_{false};
+    std::atomic<bool> uart_fault_{false};
     std::atomic<uint32_t> dropped_bytes_{0U};
+    std::atomic<uint32_t> uart_errs_{0U};
+    std::atomic<uint32_t> consecutive_rx_errs_{0U};
     bool has_pending_{false};
     bool ready_{false};
     bool seen_byte_{false};

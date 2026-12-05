@@ -18,7 +18,7 @@ namespace mdf::config {
 inline constexpr const char* kFirmwareName = "moto-dynamics-fw";
 inline constexpr const char* kFirmwareVersion = "v0.2.1";
 
-// Onboard IMU: LSM6DS3TR-C on I2C0 (D14 SDA / D13 SCL)
+// External IMU: LSM6DS3TR-C / LSM6DS3 on I2C0 (D14 SDA / D13 SCL; wired to bottom pads)
 inline constexpr uint32_t kImuI2cBaud = 400000U;
 inline constexpr float kImuOdrHz = 833.0f;
 inline constexpr std::array<uint8_t, 2> kImuCandidateAddrs{0x6AU, 0x6BU};
@@ -34,10 +34,10 @@ inline constexpr std::array<std::array<float, 3>, 3> kImuAxisMap{{
 inline constexpr uint32_t kOledI2cBaud = 400000U;
 inline constexpr uint8_t kOledI2cAddr = 0x3CU;
 
-// Analog Doppler front end: ADC channel 0 (GPIO26 / D0), 10 kHz, 100 ms blocks
+// Analog Doppler front end: ADC channel 0 (GPIO26 / D0), 10 kHz, 80 ms blocks
 inline constexpr uint8_t kDopplerAdcChannelId = 0U;
 inline constexpr float kDopplerSampleHz = 10000.0f;
-inline constexpr size_t kDopplerBlockSamples = 1000U;
+inline constexpr size_t kDopplerBlockSamples = 800U;
 inline constexpr size_t kDopplerFftSize = 2048U;
 inline constexpr float kDopplerAdcFullScaleV = 3.3f;
 inline constexpr float kDopplerHzPerKmh = 19.49f;

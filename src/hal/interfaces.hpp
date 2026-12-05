@@ -31,6 +31,8 @@ public:
     /// Non-idempotent raw write (e.g. sequential display RAM chunks): never retried automatically.
     [[nodiscard]] virtual bool writeRawNoRetry(uint8_t addr,
                                                std::span<const uint8_t> data) noexcept = 0;
+    /// Non-destructive 1-byte read discovery check; NACK on unpopulated addresses is normal
+    /// and excluded from errorCount().
     [[nodiscard]] virtual bool probe(uint8_t addr) noexcept = 0;
     virtual void recover() noexcept = 0;
 
@@ -55,6 +57,7 @@ public:
     [[nodiscard]] virtual bool start() noexcept = 0;
     virtual void feed() noexcept = 0;
     [[nodiscard]] virtual bool isActive() const noexcept = 0;
+    [[nodiscard]] virtual uint32_t effectiveTimeoutMs() const noexcept { return 0U; }
 
 protected:
     IWatchdog() = default;

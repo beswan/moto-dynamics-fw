@@ -6,6 +6,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <limits>
 #include <queue>
 #include <vector>
 
@@ -197,17 +198,26 @@ void testRadarParser()
     CHECK(feedStr("V=24.2\r\n", 1.0f, v) && std::fabs(v - 24.2f) < 0.05f);
     CHECK(feedStr("61.5\r", 1.0f, v) && std::fabs(v - 61.5f) < 0.05f); // CR-only terminator
 
-    uint8_t x = 0U;
-    for (const char* c = "RDR,12.5"; *c != '\0'; ++c) {
-        x ^= static_cast<uint8_t>(*c);
-    }
-    std::array<char, 32> nmea{};
-    std::snprintf(nmea.data(), nmea.size(), "$RDR,12.5*%02X\n", x);
-    CHECK(feedStr(nmea.data(), 1.0f, v) && std::fabs(v - 12.5f) < 0.05f);
+    auto makeNmea = [](const char* body) {
+        uint8_t csum = 0U;
+        for (const char* p = body; *p != '\0'; ++p) {
+            csum ^= static_cast<uint8_t>(*p);
+        }
+        std::array<char, 64> out{};
+        std::snprintf(out.data(), out.size(), "$%s*%02X\n", body, csum);
+        return out;
+    };
+    CHECK(feedStr(makeNmea("RDR,12.5").data(), 1.0f, v) && std::fabs(v - 12.5f) < 0.05f);
+    CHECK(feedStr(makeNmea("RDR2,21.5,A").data(), 1.0f, v) && std::fabs(v - 21.5f) < 0.05f);
+    CHECK(!feedStr(makeNmea("RDR").data(), 1.0f, v));
+    CHECK(!feedStr(makeNmea("RDR,").data(), 1.0f, v));
+    CHECK(!feedStr(makeNmea("RDR2").data(), 1.0f, v));
 
     CHECK(!feedStr("$RDR,12.5*00\n", 1.0f, v));
     CHECK(!feedStr("$RDR,12.5\n", 1.0f, v));
     CHECK(!feedStr("$RDR,12.5*+A\n", 1.0f, v));
+    CHECK(!feedStr("ERR 42\n", 1.0f, v));
+    CHECK(!feedStr("12.5 99\n", 1.0f, v));
     CHECK(feedStr("speed: 5.0 m/s\n", 3.6f, v) && std::fabs(v - 18.0f) < 0.05f);
     CHECK(!feedStr("\n\nhello\n-5\n9999\n", 1.0f, v));
 
@@ -504,6 +514,22 @@ void testRenderAndTelemetry()
     std::array<char, 8> tiny{};
     CHECK(!mdf::app::TelemetryFormatter::formatCsvLine(
         tiny, 1234U, mdf::app::SpeedSnapshot{65.4f, true, false}, dyn, 18.5f));
+
+    // Full-scale bars must fill inner columns up to 126 without corrupting left/right borders
+    mdf::app::FrameBuffer fb_bars{};
+    mdf::app::DynamicsOutput full_dyn{};
+    full_dyn.valid = true;
+    full_dyn.roll_deg = 60.0f;
+    full_dyn.roll_peak_deg = 60.0f;
+    full_dyn.g_long = 2.0f;
+    full_dyn.g_lat = -2.0f;
+    mdf::app::DashboardRenderer::render(fb_bars, st, full_dyn, spd);
+    CHECK(fb_bars.getPixel(126, 31));
+    CHECK(fb_bars.getPixel(127, 31));
+    CHECK(!fb_bars.getPixel(73, 31));
+    CHECK(fb_bars.getPixel(126, 53));
+    CHECK(fb_bars.getPixel(9, 60));
+    CHECK(!fb_bars.getPixel(126, 60));
 }
 
 void testImuDecimatorStepAndAnalogProcessor()
@@ -543,6 +569,13 @@ void testImuDecimatorStepAndAnalogProcessor()
         CHECK_NEAR(stepped->ay, 3000.0f * scale.accel_mps2_per_lsb, 0.05f);
         CHECK_NEAR(stepped->az, mdf::app::kGravityMps2, 0.05f);
     }
+
+    for (int i = 0; i < mdf::app::ImuDecimator::kMaxWindowSamples + 5; ++i) {
+        dec.push(mdf::core::ImuRawSample{{0, 0, 0}, {0, 0, one_g_lsb}});
+    }
+    CHECK(dec.droppedCount() == 5U);
+    dec.reset();
+    CHECK(dec.droppedCount() == 0U);
 
     mdf::drivers::AnalogDopplerProcessor<2048U> proc(mdf::drivers::AnalogDopplerConfig{
         .fs_hz = 10000.0f,
@@ -694,6 +727,8 @@ void testMockedDrivers()
     CHECK(trc_bus.regs[0x10U] == 0x7AU);
     CHECK(trc_bus.regs[0x11U] == 0x74U);
     CHECK(trc_bus.regs[0x12U] == 0x44U);
+    CHECK(trc_bus.regs[0x13U] == 0x00U);
+    CHECK(trc_bus.regs[0x15U] == 0x00U);
     CHECK(trc_bus.regs[0x06U] == 0x00U && trc_bus.regs[0x07U] == 0x03U);
     CHECK(trc_bus.regs[0x08U] == 0x09U);
     CHECK(trc_bus.regs[0x09U] == 0x80U);
@@ -759,6 +794,7 @@ void testMockedDrivers()
         CHECK(!imu.readBatch(batch).has_value());
     }
     CHECK(!imu.isHealthy());
+    CHECK(!imu.readBatch(batch).has_value()); // unhealthy -> std::nullopt per IImuSensor contract
 
     // SSD1306 row-major -> page-packing translation + writeRawNoRetry verification
     MockI2cBus oled_bus{};
@@ -800,11 +836,27 @@ void testMockedDrivers()
     const uint32_t before_recover_bytes = oled.bytesSent();
     CHECK(oled.flush(fb.bytes()));
     CHECK(oled.bytesSent() - before_recover_bytes == first_bytes);
+
+    // DisplaySupervisor backoff and fault aggregation check
+    mdf::app::DisplaySupervisor disp_sup(oled, 1000U);
+    oled_bus.force_fail = true;
+    fb.setPixel(20, 20);
+    CHECK(!disp_sup.flushOrRecover(fb.bytes(), 100U)); // flush fail + init attempt
+    const uint32_t errs_after_first = oled.errorCount();
+    CHECK(!disp_sup.flushOrRecover(fb.bytes(), 500U)); // within backoff -> skip init (only flush err +1)
+    CHECK(oled.errorCount() == errs_after_first + 1U);
+    CHECK(!disp_sup.flushOrRecover(fb.bytes(), 1200U)); // after backoff -> retries init (+flush +init)
+    CHECK(oled.errorCount() > errs_after_first + 2U);
+    oled_bus.force_fail = false;
+    CHECK(disp_sup.flushOrRecover(fb.bytes(), 1300U));
+    CHECK(disp_sup.faultCount() == oled.errorCount());
 }
 
 class FakeImu final : public mdf::drivers::IImuSensor {
 public:
     bool healthy{true};
+    bool stall_fifo{false};
+    uint32_t samples{0U};
     uint32_t errors{0U};
     uint32_t overruns{0U};
     uint32_t init_calls{0U};
@@ -816,23 +868,30 @@ public:
         healthy = init_result;
         if (init_result) {
             errors = 0U;
+            stall_fifo = false;
+            samples = 0U;
         }
         return init_result;
     }
 
     std::optional<size_t> readBatch(std::span<mdf::core::ImuRawSample> out) noexcept override
     {
-        if (!healthy || out.empty()) {
+        if (!healthy) {
             return std::nullopt;
+        }
+        if (out.empty() || stall_fifo) {
+            return size_t{0};
         }
         out[0] = mdf::core::ImuRawSample{
             {0, 0, 0},
             {0, 0, static_cast<int16_t>(mdf::app::kGravityMps2 / mdf::drivers::Lsm6ds3Imu::kAccelScale)},
         };
+        ++samples;
         return size_t{1};
     }
 
     bool isHealthy() const noexcept override { return healthy; }
+    uint32_t sampleCount() const noexcept override { return samples; }
     uint32_t errorCount() const noexcept override { return errors; }
     uint32_t overrunCount() const noexcept override { return overruns; }
     uint8_t address() const noexcept override { return 0x6AU; }
@@ -847,6 +906,7 @@ public:
 class FakeDoppler final : public mdf::drivers::IDopplerSensor {
 public:
     bool ready{true};
+    bool healthy{true};
     bool alive{true};
     uint32_t faults{0U};
     uint32_t init_calls{0U};
@@ -858,6 +918,7 @@ public:
     {
         ++init_calls;
         ready = true;
+        healthy = true;
         return true;
     }
     void pollFast(uint32_t /*now_ms*/) noexcept override { ++poll_calls; }
@@ -867,6 +928,7 @@ public:
             true, mdf::core::RadarMeasurement{next_speed_kmh, true, 18.0f, now_ms}};
     }
     bool isReady() const noexcept override { return ready; }
+    bool isHealthy() const noexcept override { return ready && healthy; }
     bool isAlive() const noexcept override { return alive; }
     uint32_t faultCount() const noexcept override { return faults; }
 };
@@ -961,6 +1023,33 @@ void testSupervisorAndCoordinator()
     imu.errors = 40U; // +25 errors within one 1 s window -> triggers reinit!
     coord.stepTick(10000U, 1000U, 10000U);
     CHECK(imu.init_calls == 2U);
+
+    // FIFO data starvation while bus ACKs (healthy == true, words == 0) must invalidate attitude
+    // within imu_stale_ms (250 ms) and trigger 1 Hz supervision recovery after 2 periods!
+    for (uint32_t ms = 10001U; ms <= 12200U; ++ms) {
+        coord.stepTick(ms, 1000U, ms);
+    }
+    CHECK(pub.snaps.back().status.attitude_ok);
+    imu.stall_fifo = true;
+    for (uint32_t ms = 12201U; ms <= 12500U; ++ms) {
+        coord.stepTick(ms, 1000U, ms);
+    }
+    CHECK(!pub.snaps.back().status.imu_ok);
+    CHECK(!pub.snaps.back().status.attitude_ok);
+    CHECK(!pub.snaps.back().dyn.valid);
+    for (uint32_t ms = 12501U; ms <= 17200U; ++ms) {
+        coord.stepTick(ms, 1000U, ms);
+    }
+    CHECK(imu.init_calls == 3U && !imu.stall_fifo);
+    CHECK(pub.snaps.back().status.attitude_ok);
+
+    // Runtime Doppler unhealthy (while ready == true) triggers FaultSupervisor recovery + display faults propagate
+    doppler.healthy = false;
+    coord.stepTick(18000U, 1000U, 18000U, 7U);
+    CHECK(doppler.init_calls == 1U);
+    CHECK(pub.snaps.back().fault_count >= 7U);
+    coord.stepTick(20000U, 1000U, 20000U, 7U);
+    CHECK(doppler.init_calls == 2U && doppler.isHealthy());
 }
 
 } // namespace

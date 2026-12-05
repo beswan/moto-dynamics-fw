@@ -30,7 +30,8 @@ enum class Reg : uint8_t {
 
 // Register field encodings verified against ST LSM6DS3TR-C / LSM6DSL & LSM6DS3 datasheets:
 // - CTRL1_XL: ODR_XL=0111 (833 Hz), FS_XL=10 (+/-4 g, 0.122 mg/LSB).
-//   On TR-C (0x6A), bit 1 (LPF1_BW_SEL)=1, bit 0 (BW0_XL)=0 selects ~ODR/20 LPF1 bandwidth.
+//   On TR-C (0x6A), bit 1 (LPF1_BW_SEL)=1 selects the narrower digital LPF1 bandwidth option;
+//   bit 0 (BW0_XL)=0 applies only at ODR >= 1.67 kHz.
 //   On plain LSM6DS3 (0x69), bits [1:0]=11 select 50 Hz anti-aliasing LPF.
 inline constexpr uint8_t kCtrl1XlPlain = 0x7BU;
 inline constexpr uint8_t kCtrl1XlTrC = 0x7AU;
@@ -50,6 +51,7 @@ inline constexpr size_t kChunkPatterns = 8U;
 inline constexpr size_t kMaxSkipPatterns = 4U;
 inline constexpr size_t kBytesPerPattern = 12U;
 inline constexpr uint32_t kMaxConsecutiveReadErrors = 5U;
+inline constexpr uint32_t kMaxInitBusErrors = 4U;
 
 [[nodiscard]] constexpr bool isSupportedWhoAmI(uint8_t who) noexcept
 {
@@ -85,23 +87,28 @@ bool Lsm6ds3Imu::resyncFifo() noexcept
            writeByte(regAddr(Reg::kFifoCtrl5), kFifoCtrl5Continuous833Hz);
 }
 
-bool Lsm6ds3Imu::verifyRegisters(uint8_t expected_ctrl1_xl, uint8_t expected_fth_lo,
-                                 uint8_t expected_fth_hi) noexcept
+bool Lsm6ds3Imu::verifyRegisters(const ExpectedRegs& expected) noexcept
 {
     uint8_t fifo1 = 0U;
     uint8_t fifo2 = 0U;
     uint8_t fifo3 = 0U;
+    uint8_t fifo4 = 0U;
     uint8_t fifo5 = 0U;
     uint8_t ctrl1 = 0U;
     uint8_t ctrl2 = 0U;
     uint8_t ctrl3 = 0U;
-    return readByte(regAddr(Reg::kFifoCtrl1), fifo1) && fifo1 == expected_fth_lo &&
-           readByte(regAddr(Reg::kFifoCtrl2), fifo2) && fifo2 == expected_fth_hi &&
+    uint8_t ctrl4 = 0U;
+    uint8_t ctrl6 = 0U;
+    return readByte(regAddr(Reg::kFifoCtrl1), fifo1) && fifo1 == expected.fth_lo &&
+           readByte(regAddr(Reg::kFifoCtrl2), fifo2) && fifo2 == expected.fth_hi &&
            readByte(regAddr(Reg::kFifoCtrl3), fifo3) && fifo3 == kFifoCtrl3NoDecim &&
+           readByte(regAddr(Reg::kFifoCtrl4), fifo4) && fifo4 == expected.fifo_ctrl4 &&
            readByte(regAddr(Reg::kFifoCtrl5), fifo5) && fifo5 == kFifoCtrl5Continuous833Hz &&
-           readByte(regAddr(Reg::kCtrl1Xl), ctrl1) && ctrl1 == expected_ctrl1_xl &&
+           readByte(regAddr(Reg::kCtrl1Xl), ctrl1) && ctrl1 == expected.ctrl1_xl &&
            readByte(regAddr(Reg::kCtrl2G), ctrl2) && ctrl2 == kCtrl2G500Dps &&
-           readByte(regAddr(Reg::kCtrl3C), ctrl3) && ctrl3 == kCtrl3CVal;
+           readByte(regAddr(Reg::kCtrl3C), ctrl3) && ctrl3 == kCtrl3CVal &&
+           readByte(regAddr(Reg::kCtrl4C), ctrl4) && ctrl4 == expected.ctrl4_c &&
+           readByte(regAddr(Reg::kCtrl6C), ctrl6) && ctrl6 == expected.ctrl6_c;
 }
 
 bool Lsm6ds3Imu::init() noexcept
@@ -114,7 +121,15 @@ bool Lsm6ds3Imu::init() noexcept
     n_overrun_ = 0U;
     consecutive_read_errors_ = 0U;
 
+    const uint32_t start_errs = bus_.errorCount();
+    const auto withinBudget = [&]() noexcept {
+        return (bus_.errorCount() - start_errs) < kMaxInitBusErrors;
+    };
+
     for (const uint8_t candidate : candidate_addrs_) {
+        if (!withinBudget()) {
+            break;
+        }
         if (bus_.probe(candidate)) {
             addr_ = candidate;
             uint8_t who = 0U;
@@ -130,53 +145,58 @@ bool Lsm6ds3Imu::init() noexcept
         return false;
     }
 
-    // Soft reset and strictly verify completion.
-    if (!writeByte(regAddr(Reg::kCtrl3C), 0x01U)) {
+    // Soft reset with bounded bus-error budget and strictly verify completion.
+    if (!withinBudget() || !writeByte(regAddr(Reg::kCtrl3C), 0x01U)) {
         ok_ = false;
         return false;
     }
     uint8_t ctrl3 = 0U;
     int tries = 0;
     do {
-        if (!readByte(regAddr(Reg::kCtrl3C), ctrl3)) {
+        if (!withinBudget() || !readByte(regAddr(Reg::kCtrl3C), ctrl3)) {
             ok_ = false;
             return false;
         }
-    } while ((ctrl3 & 0x01U) != 0U && ++tries < 20);
+    } while ((ctrl3 & 0x01U) != 0U && ++tries < 10);
     if ((ctrl3 & 0x01U) != 0U) {
         ok_ = false;
         return false;
     }
 
     const bool is_trc = (who_am_i_ == kWhoAmITrC);
-    const uint8_t ctrl1_xl = is_trc ? kCtrl1XlTrC : kCtrl1XlPlain;
-    const uint8_t fth_lo = static_cast<uint8_t>(kFifoWatermarkWords & 0xFFU);
-    const uint8_t fth_hi =
-        static_cast<uint8_t>((kFifoWatermarkWords >> 8U) & (is_trc ? 0x07U : 0x0FU));
-    // On LSM6DS3TR-C/LSM6DSL STOP_ON_FTH lives in FIFO_CTRL4[7]; on plain LSM6DS3 it is CTRL4_C[0].
-    const uint8_t fifo_ctrl4 = is_trc ? 0x80U : 0x00U;
-    const uint8_t ctrl4_c = is_trc ? 0x00U : 0x01U;
+    const ExpectedRegs expected{
+        .fth_lo = static_cast<uint8_t>(kFifoWatermarkWords & 0xFFU),
+        .fth_hi = static_cast<uint8_t>((kFifoWatermarkWords >> 8U) & (is_trc ? 0x07U : 0x0FU)),
+        // On LSM6DS3TR-C/LSM6DSL STOP_ON_FTH lives in FIFO_CTRL4[7]; on plain LSM6DS3 it is CTRL4_C[0].
+        .fifo_ctrl4 = static_cast<uint8_t>(is_trc ? 0x80U : 0x00U),
+        .ctrl1_xl = is_trc ? kCtrl1XlTrC : kCtrl1XlPlain,
+        .ctrl4_c = static_cast<uint8_t>(is_trc ? 0x00U : 0x01U),
+        .ctrl6_c = 0x00U,
+    };
 
-    bool ok = true;
+    bool ok = withinBudget();
     ok = ok && writeByte(regAddr(Reg::kFifoCtrl5), kFifoCtrl5Bypass);
     ok = ok && writeByte(regAddr(Reg::kCtrl3C), kCtrl3CVal);
-    ok = ok && writeByte(regAddr(Reg::kFifoCtrl1), fth_lo);
-    ok = ok && writeByte(regAddr(Reg::kFifoCtrl2), fth_hi);
+    ok = ok && writeByte(regAddr(Reg::kFifoCtrl1), expected.fth_lo);
+    ok = ok && writeByte(regAddr(Reg::kFifoCtrl2), expected.fth_hi);
     ok = ok && writeByte(regAddr(Reg::kFifoCtrl3), kFifoCtrl3NoDecim);
-    ok = ok && writeByte(regAddr(Reg::kFifoCtrl4), fifo_ctrl4);
-    ok = ok && writeByte(regAddr(Reg::kCtrl6C), 0x00U); // high-performance accel mode
-    ok = ok && writeByte(regAddr(Reg::kCtrl4C), ctrl4_c);
-    ok = ok && writeByte(regAddr(Reg::kCtrl1Xl), ctrl1_xl);
+    ok = ok && writeByte(regAddr(Reg::kFifoCtrl4), expected.fifo_ctrl4);
+    ok = ok && writeByte(regAddr(Reg::kCtrl6C), expected.ctrl6_c); // high-performance accel mode
+    ok = ok && writeByte(regAddr(Reg::kCtrl4C), expected.ctrl4_c);
+    ok = ok && writeByte(regAddr(Reg::kCtrl1Xl), expected.ctrl1_xl);
     ok = ok && writeByte(regAddr(Reg::kCtrl2G), kCtrl2G500Dps);
     ok = ok && writeByte(regAddr(Reg::kFifoCtrl5), kFifoCtrl5Continuous833Hz);
-    ok = ok && verifyRegisters(ctrl1_xl, fth_lo, fth_hi);
+    ok = ok && verifyRegisters(expected);
     ok_ = ok;
     return ok_;
 }
 
 std::optional<size_t> Lsm6ds3Imu::readBatch(std::span<core::ImuRawSample> out) noexcept
 {
-    if (!isHealthy() || out.empty()) {
+    if (!isHealthy()) {
+        return std::nullopt;
+    }
+    if (out.empty()) {
         return size_t{0};
     }
 

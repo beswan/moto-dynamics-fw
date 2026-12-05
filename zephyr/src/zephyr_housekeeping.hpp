@@ -22,11 +22,16 @@ public:
     [[nodiscard]] bool start() noexcept override;
     void feed() noexcept override;
     [[nodiscard]] bool isActive() const noexcept override { return channel_ >= 0; }
+    [[nodiscard]] uint32_t effectiveTimeoutMs() const noexcept override
+    {
+        return effective_timeout_ms_;
+    }
 
 private:
     const struct device* dev_{nullptr};
     uint32_t timeout_ms_;
     uint32_t fallback_max_ms_;
+    uint32_t effective_timeout_ms_{0U};
     int channel_{-1};
 };
 

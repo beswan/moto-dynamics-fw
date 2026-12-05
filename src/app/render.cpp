@@ -1,5 +1,6 @@
 #include "app/render.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdio>
@@ -13,17 +14,28 @@ namespace {
 
 void drawCenteredBar(FrameBuffer& fb, int x, int y, int w, int h, float value) noexcept
 {
+    if (w < 6 || h < 3) {
+        return;
+    }
     const int cx = x + w / 2;
     fb.drawRect(x, y, w, h);
     fb.drawVLine(cx, y, y + h - 1);
 
     value = core::clampValue(value, -1.0f, 1.0f);
-    const int half = w / 2 - 1;
+    const int left_max = cx - (x + 1);
+    const int right_max = (x + w - 2) - cx;
     if (value > 0.0f) {
-        fb.fillRect(cx + 1, y + 1, static_cast<int>(value * static_cast<float>(half)), h - 2);
+        const int len =
+            std::min(static_cast<int>(value * static_cast<float>(right_max)), right_max);
+        if (len > 0) {
+            fb.fillRect(cx + 1, y + 1, len, h - 2);
+        }
     } else if (value < 0.0f) {
-        const int len = static_cast<int>(-value * static_cast<float>(half));
-        fb.fillRect(cx - len, y + 1, len, h - 2);
+        const int len =
+            std::min(static_cast<int>(-value * static_cast<float>(left_max)), left_max);
+        if (len > 0) {
+            fb.fillRect(cx - len, y + 1, len, h - 2);
+        }
     }
 }
 
@@ -146,7 +158,7 @@ void DashboardRenderer::render(FrameBuffer& fb, const RenderStatus& st, const Dy
     if (show_dyn) {
         std::array<char, 16> deg_buf{};
         formatSigned(deg_buf, core::clampValue(dyn.roll_deg, -99.0f, 99.0f), 3, 0);
-        std::snprintf(buf.data(), buf.size(), "%s\x01", deg_buf.data());
+        std::snprintf(buf.data(), buf.size(), "%s%s", deg_buf.data(), Font5x7::kDegreeStr);
     } else {
         std::snprintf(buf.data(), buf.size(), "--");
     }
@@ -158,20 +170,30 @@ void DashboardRenderer::render(FrameBuffer& fb, const RenderStatus& st, const Dy
         constexpr int bw = 54;
         constexpr int by = 30;
         constexpr int bh = 4;
+        constexpr int cx = bx + bw / 2;
+        constexpr int left_max = cx - (bx + 1);
+        constexpr int right_max = (bx + bw - 2) - cx;
         fb.drawRect(bx, by, bw, bh);
-        fb.drawVLine(bx + bw / 2, by, by + bh - 1);
+        fb.drawVLine(cx, by, by + bh - 1);
         const float v = core::clampValue(show_dyn ? (dyn.roll_deg / 60.0f) : 0.0f, -1.0f, 1.0f);
-        constexpr int half = bw / 2 - 1;
         if (v > 0.0f) {
-            fb.fillRect(bx + bw / 2 + 1, by + 1,
-                        static_cast<int>(v * static_cast<float>(half)), bh - 2);
+            const int len =
+                std::min(static_cast<int>(v * static_cast<float>(right_max)), right_max);
+            if (len > 0) {
+                fb.fillRect(cx + 1, by + 1, len, bh - 2);
+            }
         } else if (v < 0.0f) {
-            const int len = static_cast<int>(-v * static_cast<float>(half));
-            fb.fillRect(bx + bw / 2 - len, by + 1, len, bh - 2);
+            const int len =
+                std::min(static_cast<int>(-v * static_cast<float>(left_max)), left_max);
+            if (len > 0) {
+                fb.fillRect(cx - len, by + 1, len, bh - 2);
+            }
         }
         if (show_dyn && std::fabs(dyn.roll_peak_deg) > 1.0f) {
             const float peak_norm = core::clampValue(dyn.roll_peak_deg / 60.0f, -1.0f, 1.0f);
-            const int px = bx + bw / 2 + static_cast<int>(peak_norm * static_cast<float>(half));
+            const int peak_half = (peak_norm >= 0.0f) ? right_max : left_max;
+            const int px = std::clamp(cx + static_cast<int>(peak_norm * static_cast<float>(peak_half)),
+                                      bx + 1, bx + bw - 2);
             fb.drawVLine(px, by, by + bh - 1);
         }
     }
@@ -197,10 +219,10 @@ void DashboardRenderer::render(FrameBuffer& fb, const RenderStatus& st, const Dy
                       static_cast<double>(core::clampValue(dyn.g_mag, 0.0f, 9.99f)));
         formatSigned(dir, core::clampValue(dyn.g_dir_deg, -99.0f, 99.0f), 2, 0);
         formatSigned(cbuf, core::clampValue(dyn.g_lat, -9.99f, 9.99f), 4, 2);
-        std::snprintf(buf.data(), buf.size(), "G %s %s\x01 C %s", gbuf.data(), dir.data(),
-                      cbuf.data());
+        std::snprintf(buf.data(), buf.size(), "G %s %s%s C %s", gbuf.data(), dir.data(),
+                      Font5x7::kDegreeStr, cbuf.data());
     } else {
-        std::snprintf(buf.data(), buf.size(), "G --.- --\x01 C --.-");
+        std::snprintf(buf.data(), buf.size(), "G --.- --%s C --.-", Font5x7::kDegreeStr);
     }
     fb.drawText(0, 43, buf.data(), 1);
 

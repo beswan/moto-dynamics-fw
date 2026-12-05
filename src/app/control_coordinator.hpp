@@ -45,6 +45,7 @@ struct ControlConfig {
     uint32_t control_div{10U};
     uint32_t update_period_ms{100U};
     uint32_t display_alive_timeout_ms{1000U};
+    uint32_t imu_stale_ms{250U};
     size_t imu_batch_size{8U};
     ImuDecimator::AxisMap imu_axis_map{{{1.0f, 0.0f, 0.0f}, {0.0f, 1.0f, 0.0f}, {0.0f, 0.0f, 1.0f}}};
     DynamicsConfig dynamics_cfg{};
@@ -68,7 +69,8 @@ public:
     void reset() noexcept;
 
     /// Executes one 1 kHz control tick using caller-measured elapsed time.
-    void stepTick(uint32_t now_ms, uint32_t step_us, uint32_t display_alive_ms) noexcept;
+    void stepTick(uint32_t now_ms, uint32_t step_us, uint32_t display_alive_ms,
+                  uint32_t display_fault_count = 0U) noexcept;
 
     [[nodiscard]] const DynamicsEstimator& dynamics() const noexcept { return dynamics_; }
     [[nodiscard]] const SpeedTracker& speedTracker() const noexcept { return speed_tracker_; }
@@ -76,8 +78,9 @@ public:
     [[nodiscard]] const FaultSupervisor& supervisor() const noexcept { return supervisor_; }
 
 private:
+    [[nodiscard]] bool isImuDataFresh(uint32_t now_ms) const noexcept;
     void drainImuAndPollDoppler(uint32_t now_ms) noexcept;
-    void stepAttitudeEstimator() noexcept;
+    void stepAttitudeEstimator(uint32_t now_ms) noexcept;
     void stepTelemetryAndSpeed(uint32_t now_ms) noexcept;
 
     drivers::IImuSensor& imu_;
@@ -95,6 +98,8 @@ private:
     uint32_t sub_tick_{0U};
     uint32_t ctrl_accum_us_{0U};
     bool ctrl_started_{false};
+    bool imu_sample_seen_{false};
+    uint32_t last_imu_sample_ms_{0U};
     bool update_started_{false};
     uint32_t last_update_ms_{0U};
     uint32_t heartbeat_toggle_{0U};

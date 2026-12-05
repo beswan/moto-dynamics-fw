@@ -16,6 +16,9 @@ public:
     static constexpr uint8_t kLastCode = 0x5FU;
     static constexpr int kGlyphWidth = 5;
     static constexpr int kGlyphHeight = 7;
+    static constexpr char kDegreeChar = '\x01';
+    static constexpr const char* kDegreeStr = "\x01";
+    static constexpr char kMidDotChar = '\x02';
 
     /// Returns a 5-byte column bitmap view for `c`, or an empty span if unmapped.
     [[nodiscard]] static std::span<const uint8_t> glyph(char c) noexcept;

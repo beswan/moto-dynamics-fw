@@ -35,9 +35,11 @@ public:
     void pushOverwriteOldest(const T& item) noexcept
     {
         if (k_msgq_put(&msgq_, &item, K_NO_WAIT) != 0) {
+            k_sched_lock();
             T stale{};
             (void)k_msgq_get(&msgq_, &stale, K_NO_WAIT);
             (void)k_msgq_put(&msgq_, &item, K_NO_WAIT);
+            k_sched_unlock();
         }
     }
 

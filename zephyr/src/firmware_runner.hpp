@@ -9,6 +9,7 @@
 #include <zephyr/kernel.h>
 
 #include "app/control_coordinator.hpp"
+#include "app/fault_supervisor.hpp"
 #include "app/render.hpp"
 #include "drivers/sensor_interfaces.hpp"
 #include "hal/interfaces.hpp"
@@ -16,29 +17,40 @@
 
 namespace mdf::zephyr_app {
 
-/// Dedicated adapter decoupling ISnapshotPublisher from thread scheduling in FirmwareRunner.
-class QueueSnapshotPublisher final : public app::ISnapshotPublisher {
+/// Dedicated fan-out adapter decoupling display rendering from low-priority CSV console telemetry.
+class FanoutSnapshotPublisher final : public app::ISnapshotPublisher {
 public:
-    QueueSnapshotPublisher() noexcept = default;
+    FanoutSnapshotPublisher() noexcept = default;
 
-    void init() noexcept { queue_.init(); }
+    void init() noexcept
+    {
+        display_queue_.init();
+        telemetry_queue_.init();
+    }
     void publish(const app::DisplaySnapshot& snap) noexcept override
     {
-        queue_.pushOverwriteOldest(snap);
+        display_queue_.pushOverwriteOldest(snap);
+        telemetry_queue_.pushOverwriteOldest(snap);
     }
-    [[nodiscard]] bool pop(app::DisplaySnapshot& out, k_timeout_t timeout) noexcept
+    [[nodiscard]] bool popDisplay(app::DisplaySnapshot& out, k_timeout_t timeout) noexcept
     {
-        return queue_.pop(out, timeout);
+        return display_queue_.pop(out, timeout);
+    }
+    [[nodiscard]] bool popTelemetry(app::DisplaySnapshot& out, k_timeout_t timeout) noexcept
+    {
+        return telemetry_queue_.pop(out, timeout);
     }
 
 private:
-    zephyr_rtos::ZephyrMsgQueue<app::DisplaySnapshot, 2U> queue_{};
+    zephyr_rtos::ZephyrMsgQueue<app::DisplaySnapshot, 3U> display_queue_{};
+    zephyr_rtos::ZephyrMsgQueue<app::DisplaySnapshot, 3U> telemetry_queue_{};
 };
 
 class FirmwareRunner {
 public:
     static constexpr int kControlPriority = 3;
     static constexpr int kDisplayPriority = 4;
+    static constexpr int kTelemetryPriority = 6;
 
     FirmwareRunner(drivers::IImuSensor& imu, drivers::IDopplerSensor& doppler,
                    drivers::IDisplay& display, hal::IWatchdog& watchdog,
@@ -54,17 +66,20 @@ public:
 private:
     static void controlEntry(void* p1, void* p2, void* p3) noexcept;
     static void displayEntry(void* p1, void* p2, void* p3) noexcept;
+    static void telemetryEntry(void* p1, void* p2, void* p3) noexcept;
 
     void controlLoop() noexcept;
     void displayLoop() noexcept;
+    void telemetryLoop() noexcept;
 
-    drivers::IDisplay& display_;
-    QueueSnapshotPublisher publisher_{};
+    app::DisplaySupervisor display_supervisor_;
+    FanoutSnapshotPublisher publisher_{};
     app::ControlCoordinator coordinator_;
     app::FrameBuffer frame_buffer_{};
 
     struct k_thread control_thread_{};
     struct k_thread display_thread_{};
+    struct k_thread telemetry_thread_{};
     std::atomic<uint32_t> display_alive_ms_{0U};
     bool started_{false};
 };

@@ -24,6 +24,15 @@ struct AnalogDopplerConfig {
     core::DopplerBand band{};
 };
 
+struct AnalogBlockHealth {
+    float rms_v{0.0f};
+    bool alive{false};
+    bool saturated{false};
+    bool excessive_adc_err{false};
+    bool timing_ok{false};
+    float effective_fs_hz{0.0f};
+};
+
 /// Processes 12-bit ADC sample blocks into speed measurements and front-end health metrics.
 template <size_t FftN = 2048U>
 class AnalogDopplerProcessor {
@@ -35,8 +44,7 @@ public:
     {
         cfg_ = cfg;
         last_ = core::DopplerResult{};
-        rms_v_ = 0.0f;
-        alive_ = false;
+        last_health_ = AnalogBlockHealth{};
         n_blocks_ = 0U;
         n_valid_ = 0U;
         n_saturated_ = 0U;
@@ -58,21 +66,18 @@ public:
         return valid;
     }
 
-    [[nodiscard]] core::RadarMeasurement processBlock(std::span<const uint16_t> samples,
-                                                      float measured_fs_hz,
-                                                      uint32_t max_sample_gap_us,
-                                                      uint32_t adc_errors,
-                                                      uint32_t now_ms) noexcept
+    [[nodiscard]] AnalogBlockHealth evaluateBlockHealth(std::span<const uint16_t> samples,
+                                                        float measured_fs_hz,
+                                                        uint32_t measured_max_gap_us,
+                                                        uint32_t adc_errors) noexcept
     {
-        core::RadarMeasurement meas{};
-        meas.t_ms = now_ms;
-        ++n_blocks_;
+        AnalogBlockHealth h{};
+        h.effective_fs_hz = cfg_.fs_hz;
 
         if (!config_valid_ || samples.empty()) {
-            rms_v_ = 0.0f;
-            alive_ = false;
             ++n_dead_;
-            return meas;
+            last_health_ = h;
+            return h;
         }
 
         // Connected front-end delivers noise/signal; disconnected input sits flat.
@@ -82,41 +87,56 @@ public:
             const float x = (static_cast<float>(s) - 2048.0f) * lsb_v;
             acc += x * x;
         }
-        rms_v_ = std::sqrt(acc / static_cast<float>(samples.size()));
-        alive_ = rms_v_ > cfg_.alive_rms_threshold_v;
-        if (!alive_) {
+        h.rms_v = std::sqrt(acc / static_cast<float>(samples.size()));
+        h.alive = h.rms_v > cfg_.alive_rms_threshold_v;
+        if (!h.alive) {
             ++n_dead_;
         }
 
-        const bool saturated = core::isAdcSaturated(samples);
-        if (saturated) {
+        h.saturated = core::isAdcSaturated(samples);
+        if (h.saturated) {
             ++n_saturated_;
         }
 
-        const bool excessive_adc_err =
-            static_cast<size_t>(adc_errors) * 20U > samples.size();
+        h.excessive_adc_err = static_cast<size_t>(adc_errors) * 20U > samples.size();
         const bool excessive_gap =
-            (cfg_.max_sample_gap_us > 0U && max_sample_gap_us > cfg_.max_sample_gap_us);
-        float eff_fs = cfg_.fs_hz;
-        bool timing_ok = !excessive_gap;
-        if (timing_ok && measured_fs_hz > 0.0f) {
+            (cfg_.max_sample_gap_us > 0U && measured_max_gap_us > cfg_.max_sample_gap_us);
+        h.timing_ok = !excessive_gap;
+        if (h.timing_ok && measured_fs_hz > 0.0f) {
             const float rel_err = std::fabs(measured_fs_hz - cfg_.fs_hz) / cfg_.fs_hz;
             if (!std::isfinite(rel_err) || rel_err > cfg_.max_fs_deviation_ratio) {
-                timing_ok = false;
+                h.timing_ok = false;
             } else {
-                eff_fs = measured_fs_hz;
+                h.effective_fs_hz = measured_fs_hz;
             }
         }
-        if (!timing_ok) {
+        if (!h.timing_ok) {
             ++n_timing_invalid_;
         }
 
+        last_health_ = h;
+        return h;
+    }
+
+    [[nodiscard]] core::RadarMeasurement processBlock(std::span<const uint16_t> samples,
+                                                      float measured_fs_hz,
+                                                      uint32_t measured_max_gap_us,
+                                                      uint32_t adc_errors,
+                                                      uint32_t now_ms) noexcept
+    {
+        core::RadarMeasurement meas{};
+        meas.t_ms = now_ms;
+        ++n_blocks_;
+
+        const AnalogBlockHealth h =
+            evaluateBlockHealth(samples, measured_fs_hz, measured_max_gap_us, adc_errors);
+
         last_ = core::DopplerResult{};
-        if (saturated || excessive_adc_err || !timing_ok) {
+        if (!config_valid_ || samples.empty() || h.saturated || h.excessive_adc_err || !h.timing_ok) {
             return meas;
         }
 
-        if (estimator_.estimate(samples, eff_fs, cfg_.full_scale_v, cfg_.band, last_)) {
+        if (estimator_.estimate(samples, h.effective_fs_hz, cfg_.full_scale_v, cfg_.band, last_)) {
             const float kmh = core::dopplerHzToKmh(last_.freq_hz, cfg_.hz_per_kmh, cos_mount_);
             if (std::isfinite(kmh) && kmh >= 0.0f && kmh <= core::kMaxValidSpeedKmh) {
                 meas.valid = true;
@@ -129,10 +149,11 @@ public:
     }
 
     [[nodiscard]] bool isConfigured() const noexcept { return config_valid_; }
-    [[nodiscard]] bool isAlive() const noexcept { return alive_; }
-    [[nodiscard]] float rmsVolts() const noexcept { return rms_v_; }
+    [[nodiscard]] bool isAlive() const noexcept { return last_health_.alive; }
+    [[nodiscard]] float rmsVolts() const noexcept { return last_health_.rms_v; }
     [[nodiscard]] float sampleRateHz() const noexcept { return cfg_.fs_hz; }
     [[nodiscard]] const core::DopplerResult& lastResult() const noexcept { return last_; }
+    [[nodiscard]] const AnalogBlockHealth& lastHealth() const noexcept { return last_health_; }
     [[nodiscard]] uint32_t blockCount() const noexcept { return n_blocks_; }
     [[nodiscard]] uint32_t validCount() const noexcept { return n_valid_; }
     [[nodiscard]] uint32_t saturatedCount() const noexcept { return n_saturated_; }
@@ -145,8 +166,7 @@ private:
     float cos_mount_{1.0f};
     core::DopplerSpectrumEstimator<FftN> estimator_{};
     core::DopplerResult last_{};
-    float rms_v_{0.0f};
-    bool alive_{false};
+    AnalogBlockHealth last_health_{};
     uint32_t n_blocks_{0U};
     uint32_t n_valid_{0U};
     uint32_t n_saturated_{0U};

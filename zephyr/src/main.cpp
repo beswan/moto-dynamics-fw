@@ -23,6 +23,8 @@
 
 static_assert(mdf::config::kImuOdrHz == mdf::drivers::Lsm6ds3Imu::kOdrHz,
               "Board IMU ODR constant must match driver configuration");
+static_assert(mdf::config::kImuCandidateAddrs == mdf::drivers::Lsm6ds3Imu::kDefaultCandidateAddrs,
+              "IMU candidate addresses must stay in sync with driver defaults");
 static_assert(mdf::config::kImuBatchSize <= mdf::app::ControlCoordinator::kMaxImuBatchCapacity,
               "kImuBatchSize exceeds ControlCoordinator batch buffer");
 
@@ -35,8 +37,9 @@ void printBootBanner(const mdf::drivers::IImuSensor& imu,
 {
     std::printf("\n# %s %s (zephyr c++20)\n", mdf::config::kFirmwareName,
                 mdf::config::kFirmwareVersion);
-    std::printf("# board: %s, watchdog: %s\n", CONFIG_BOARD,
-                watchdog.isActive() ? "active" : "disabled");
+    std::printf("# board: %s, watchdog: %s (%lu ms)\n", CONFIG_BOARD,
+                watchdog.isActive() ? "active" : "disabled",
+                static_cast<unsigned long>(watchdog.effectiveTimeoutMs()));
 #if defined(MDF_DOPPLER_SOURCE_UART)
     std::printf("# doppler: %s, baud=%lu, timeout=%lu ms\n", doppler.sourceName(),
                 static_cast<unsigned long>(mdf::config::kDopplerUartBaud),

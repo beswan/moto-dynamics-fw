@@ -41,6 +41,7 @@ bool ZephyrWatchdog::start() noexcept
         printk("watchdog: setup failed\n");
         return false;
     }
+    effective_timeout_ms_ = cfg.window.max;
     channel_ = ch;
     return true;
 }

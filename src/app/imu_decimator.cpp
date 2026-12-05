@@ -6,6 +6,18 @@
 
 namespace mdf::app {
 
+namespace {
+
+[[nodiscard]] float axisMapDetSign(const ImuDecimator::AxisMap& m) noexcept
+{
+    const float det = m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1]) -
+                      m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0]) +
+                      m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0]);
+    return (det < 0.0f) ? -1.0f : 1.0f;
+}
+
+} // namespace
+
 ImuDecimator::ImuDecimator(const AxisMap& axis_map, const core::ImuScale& scale) noexcept
     : axis_map_(axis_map), scale_(scale)
 {
@@ -22,6 +34,7 @@ void ImuDecimator::reset() noexcept
 {
     sum_.fill(0.0f);
     count_ = 0;
+    dropped_samples_ = 0U;
     for (auto& slot : hist_) {
         slot.fill(0.0f);
     }
@@ -31,6 +44,7 @@ void ImuDecimator::reset() noexcept
 void ImuDecimator::push(const core::ImuRawSample& raw) noexcept
 {
     if (count_ >= kMaxWindowSamples) {
+        ++dropped_samples_;
         return;
     }
     for (size_t i = 0; i < 3U; ++i) {
@@ -70,23 +84,28 @@ std::optional<ImuSample> ImuDecimator::pop() noexcept
         }
     }
 
-    // Raw sensor axes -> vehicle body frame (x forward, y left, z up).
+    // Raw sensor axes -> right-handed FLU body frame (x forward, y left, z up).
+    // Gyroscope angular velocity is an axial vector, so multiply by det sign on reflections.
+    const float gyro_sign = axisMapDetSign(axis_map_);
     std::array<float, 3> g{};
     std::array<float, 3> a{};
     for (size_t i = 0; i < 3U; ++i) {
-        g[i] = axis_map_[i][0] * filtered[0] + axis_map_[i][1] * filtered[1] +
-               axis_map_[i][2] * filtered[2];
+        g[i] = gyro_sign * (axis_map_[i][0] * filtered[0] + axis_map_[i][1] * filtered[1] +
+                            axis_map_[i][2] * filtered[2]);
         a[i] = axis_map_[i][0] * filtered[3] + axis_map_[i][1] * filtered[4] +
                axis_map_[i][2] * filtered[5];
     }
 
+    // Convert right-handed FLU angular rates (g) to vehicle display Euler rate sign convention:
+    // FLU +y (left wing) pitches nose down, so q (+ nose up) = -g[1];
+    // FLU +z (up) yaws nose left, so r (+ right) = -g[2].
     ImuSample out{};
     out.ax = a[0];
     out.ay = a[1];
     out.az = a[2];
-    out.p = g[0];  // roll rate, + right
-    out.q = -g[1]; // pitch rate, + nose up
-    out.r = -g[2]; // yaw rate, + right
+    out.p = g[0];
+    out.q = -g[1];
+    out.r = -g[2];
     return out;
 }
 

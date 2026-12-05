@@ -45,8 +45,9 @@ Ssd1306Display::Ssd1306Display(hal::II2cBus& bus, uint8_t addr) noexcept
 {
 }
 
-void Ssd1306Display::packPageFromRowMajor(std::span<const uint8_t> row_major_fb, size_t page,
-                                          std::span<uint8_t, kWidth> page_out) noexcept
+void Ssd1306Display::packPageFromRowMajor(
+    std::span<const uint8_t, core::kDisplayFrameBytes> row_major_fb, size_t page,
+    std::span<uint8_t, kWidth> page_out) noexcept
 {
     constexpr size_t kRowStride = kWidth / 8U;
     for (size_t x = 0U; x < kWidth; ++x) {
@@ -72,22 +73,20 @@ bool Ssd1306Display::sendCmd(uint8_t cmd, uint8_t arg, bool has_arg) noexcept
 bool Ssd1306Display::init() noexcept
 {
     shadow_valid_ = false;
+    const uint32_t start_errs = bus_.errorCount();
     for (const auto& step : kInitSequence) {
-        if (!sendCmd(step.cmd, step.arg, step.has_arg)) {
-            ++n_err_;
+        if ((bus_.errorCount() - start_errs) > 4U ||
+            !sendCmd(step.cmd, step.arg, step.has_arg)) {
+            n_err_.fetch_add(1U, std::memory_order_relaxed);
             return false;
         }
     }
     return true;
 }
 
-bool Ssd1306Display::flush(std::span<const uint8_t> row_major_fb) noexcept
+bool Ssd1306Display::flush(
+    std::span<const uint8_t, core::kDisplayFrameBytes> row_major_fb) noexcept
 {
-    if (row_major_fb.size() != core::kDisplayFrameBytes) {
-        ++n_err_;
-        return false;
-    }
-
     std::array<uint8_t, kWidth> page_buf{};
     for (size_t p = 0U; p < kPages; ++p) {
         packPageFromRowMajor(row_major_fb, p, page_buf);
@@ -117,7 +116,7 @@ bool Ssd1306Display::flush(std::span<const uint8_t> row_major_fb) noexcept
             static_cast<uint8_t>(0x10U | (c0 >> 4U)),
         };
         if (!bus_.writeRaw(addr_, addr_cmd)) {
-            ++n_err_;
+            n_err_.fetch_add(1U, std::memory_order_relaxed);
             shadow_valid_ = false;
             return false;
         }
@@ -129,7 +128,7 @@ bool Ssd1306Display::flush(std::span<const uint8_t> row_major_fb) noexcept
             buf[0] = kControlData;
             std::memcpy(buf.data() + 1U, page_buf.data() + c, n);
             if (!bus_.writeRawNoRetry(addr_, std::span<const uint8_t>(buf.data(), n + 1U))) {
-                ++n_err_;
+                n_err_.fetch_add(1U, std::memory_order_relaxed);
                 shadow_valid_ = false;
                 return false;
             }

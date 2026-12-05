@@ -1,12 +1,14 @@
 #include "zephyr_doppler_analog.hpp"
 
-#include <zephyr/drivers/adc.h>
-
 namespace mdf::zephyr_drivers {
 
 namespace {
 
-K_THREAD_STACK_DEFINE(g_sampler_stack, 1536);
+static_assert(config::kDopplerBlockSamples >= 2U && config::kDopplerBlockSamples <= 65535U,
+              "Analog Doppler block size must fit Zephyr adc_sequence_options::extra_samplings");
+
+constexpr uint32_t kMaxConsecutiveAdcFailures = 3U;
+K_THREAD_STACK_DEFINE(g_sampler_stack, 2560);
 
 } // namespace
 
@@ -19,16 +21,21 @@ ZephyrAnalogDopplerSensor::ZephyrAnalogDopplerSensor(const struct device* adc_de
 
 bool ZephyrAnalogDopplerSensor::init() noexcept
 {
-    n_late_ = 0U;
-    block_stale_ = false;
+    n_stale_faults_ = 0U;
+    block_stale_.store(false, std::memory_order_release);
     has_block_.store(false, std::memory_order_release);
+    latest_alive_.store(false, std::memory_order_release);
+    last_block_ms_.store(0U, std::memory_order_release);
+    init_ms_.store(k_uptime_get_32(), std::memory_order_release);
 
     if (!processor_.isConfigured()) {
+        healthy_.store(false, std::memory_order_release);
         initialized_.store(false, std::memory_order_release);
         return false;
     }
 
     if (adc_dev_ == nullptr || !device_is_ready(adc_dev_)) {
+        healthy_.store(false, std::memory_order_release);
         initialized_.store(false, std::memory_order_release);
         return false;
     }
@@ -40,14 +47,16 @@ bool ZephyrAnalogDopplerSensor::init() noexcept
     adc_cfg.channel_id = channel_id_;
 
     if (adc_channel_setup(adc_dev_, &adc_cfg) != 0) {
+        healthy_.store(false, std::memory_order_release);
         initialized_.store(false, std::memory_order_release);
         return false;
     }
 
+    healthy_.store(true, std::memory_order_release);
+
     if (!thread_started_) {
-        for (auto& buf : buffers_) {
-            buf.fill(0U);
-        }
+        raw_buf_.fill(2048U);
+        slots_.fill(ProcessedSlot{});
         producer_idx_ = 0U;
         consumer_idx_ = 1U;
         shared_slot_.store(2U, std::memory_order_release);
@@ -65,28 +74,59 @@ bool ZephyrAnalogDopplerSensor::init() noexcept
     return true;
 }
 
-bool ZephyrAnalogDopplerSensor::readOne(uint16_t& sample_out) noexcept
+enum adc_action ZephyrAnalogDopplerSensor::adcSequenceCallback(
+    const struct device* dev, const struct adc_sequence* sequence, uint16_t sampling_index) noexcept
 {
-    uint16_t raw = 0U;
-    struct adc_sequence seq{};
-    seq.channels = BIT(channel_id_);
-    seq.buffer = &raw;
-    seq.buffer_size = sizeof(raw);
-    seq.resolution = 12U;
-    seq.oversampling = 0U;
-    seq.calibrate = false;
-
-    if (adc_read(adc_dev_, &seq) == 0) {
-        sample_out = raw;
-        return true;
+    ARG_UNUSED(dev);
+    if (sequence != nullptr && sequence->options != nullptr &&
+        sequence->options->user_data != nullptr) {
+        static_cast<ZephyrAnalogDopplerSensor*>(sequence->options->user_data)
+            ->handleSampleIsr(sampling_index);
     }
-    return false;
+    return ADC_ACTION_CONTINUE;
+}
+
+void ZephyrAnalogDopplerSensor::handleSampleIsr(uint16_t sampling_index) noexcept
+{
+    const uint32_t now_cyc = k_cycle_get_32();
+    if (sampling_index == 0U) {
+        isr_start_cyc_ = now_cyc;
+        isr_prev_cyc_ = now_cyc;
+        isr_max_gap_us_ = 0U;
+        return;
+    }
+
+    const uint32_t gap_us = k_cyc_to_us_floor32(now_cyc - isr_prev_cyc_);
+    if (gap_us > isr_max_gap_us_) {
+        isr_max_gap_us_ = gap_us;
+    }
+    isr_prev_cyc_ = now_cyc;
+    if (sampling_index == static_cast<uint16_t>(config::kDopplerBlockSamples - 1U)) {
+        isr_end_cyc_ = now_cyc;
+    }
 }
 
 void ZephyrAnalogDopplerSensor::samplerLoop() noexcept
 {
-    const uint32_t period_cyc = k_us_to_cyc_ceil32(
-        static_cast<uint32_t>(1000000.0f / processor_.sampleRateHz() + 0.5f));
+    const uint32_t sample_interval_us =
+        static_cast<uint32_t>(1000000.0f / processor_.sampleRateHz() + 0.5f);
+
+    struct adc_sequence_options opts{};
+    opts.interval_us = sample_interval_us;
+    opts.callback = &ZephyrAnalogDopplerSensor::adcSequenceCallback;
+    opts.user_data = this;
+    opts.extra_samplings = static_cast<uint16_t>(config::kDopplerBlockSamples - 1U);
+
+    struct adc_sequence seq{};
+    seq.options = &opts;
+    seq.channels = BIT(channel_id_);
+    seq.buffer = raw_buf_.data();
+    seq.buffer_size = sizeof(raw_buf_);
+    seq.resolution = 12U;
+    seq.oversampling = 0U;
+    seq.calibrate = false;
+
+    uint32_t consecutive_fail = 0U;
 
     for (;;) {
         if (!initialized_.load(std::memory_order_acquire)) {
@@ -94,48 +134,40 @@ void ZephyrAnalogDopplerSensor::samplerLoop() noexcept
             continue;
         }
 
-        auto& dst = buffers_[producer_idx_];
-        auto& meta = meta_[producer_idx_];
-        uint32_t adc_errors = 0U;
-        uint32_t max_gap_us = 0U;
-
-        const uint32_t t_start = k_cycle_get_32();
-        uint32_t prev_cyc = t_start;
-        uint32_t next = t_start;
-
-        for (size_t i = 0; i < dst.size(); ++i) {
-            const uint32_t now_cyc = k_cycle_get_32();
-            const uint32_t gap_us = k_cyc_to_us_floor32(now_cyc - prev_cyc);
-            if (gap_us > max_gap_us) {
-                max_gap_us = gap_us;
+        const int rc = adc_read(adc_dev_, &seq);
+        if (rc != 0) {
+            adc_err_faults_.fetch_add(1U, std::memory_order_relaxed);
+            if (++consecutive_fail >= kMaxConsecutiveAdcFailures) {
+                healthy_.store(false, std::memory_order_release);
+                latest_alive_.store(false, std::memory_order_release);
             }
-            prev_cyc = now_cyc;
-
-            uint16_t sample = 2048U;
-            if (!readOne(sample)) {
-                ++adc_errors;
-            }
-            dst[i] = sample;
-
-            next += period_cyc;
-            const int32_t remaining = static_cast<int32_t>(next - k_cycle_get_32());
-            if (remaining > 0) {
-                k_busy_wait(k_cyc_to_us_ceil32(static_cast<uint32_t>(remaining)));
-            }
+            k_sleep(K_MSEC(20));
+            continue;
         }
 
-        const uint32_t elapsed_us = k_cyc_to_us_floor32(k_cycle_get_32() - t_start);
-        meta.measured_fs_hz = (elapsed_us > 0U)
-                                  ? (static_cast<float>(dst.size()) * 1e6f /
-                                     static_cast<float>(elapsed_us))
-                                  : 0.0f;
-        meta.max_gap_us = max_gap_us;
-        meta.adc_errors = adc_errors;
+        consecutive_fail = 0U;
+        healthy_.store(true, std::memory_order_release);
 
-        last_block_ms_.store(k_uptime_get_32(), std::memory_order_release);
+        const uint32_t elapsed_us = k_cyc_to_us_floor32(isr_end_cyc_ - isr_start_cyc_);
+        const float measured_fs_hz =
+            (elapsed_us > 0U)
+                ? (static_cast<float>(config::kDopplerBlockSamples - 1U) * 1e6f /
+                   static_cast<float>(elapsed_us))
+                : 0.0f;
+
+        const uint32_t now_ms = k_uptime_get_32();
+        const core::RadarMeasurement meas = processor_.processBlock(
+            raw_buf_, measured_fs_hz, isr_max_gap_us_, 0U, now_ms);
+
+        last_block_ms_.store(now_ms, std::memory_order_release);
         has_block_.store(true, std::memory_order_release);
+        latest_alive_.store(processor_.isAlive(), std::memory_order_release);
+        proc_faults_.store(processor_.saturatedCount() + processor_.timingInvalidCount(),
+                           std::memory_order_relaxed);
 
-        // Publish finished buffer via lock-free triple-buffer slot exchange.
+        slots_[producer_idx_].meas = meas;
+
+        // Publish processed result via lock-free triple-buffer slot exchange.
         const uint8_t prev = shared_slot_.exchange(
             static_cast<uint8_t>(producer_idx_ | kReadyBit), std::memory_order_acq_rel);
         producer_idx_ = prev & kSlotMask;
@@ -149,37 +181,39 @@ void ZephyrAnalogDopplerSensor::threadEntry(void* p1, void* p2, void* p3) noexce
     static_cast<ZephyrAnalogDopplerSensor*>(p1)->samplerLoop();
 }
 
-void ZephyrAnalogDopplerSensor::pollFast(uint32_t /*now_ms*/) noexcept {}
+void ZephyrAnalogDopplerSensor::pollFast(uint32_t now_ms) noexcept
+{
+    if (!initialized_.load(std::memory_order_acquire)) {
+        return;
+    }
+    const uint32_t ref_ms = has_block_.load(std::memory_order_acquire)
+                                ? last_block_ms_.load(std::memory_order_acquire)
+                                : init_ms_.load(std::memory_order_acquire);
+    const bool stale =
+        static_cast<int32_t>(now_ms - ref_ms) >= static_cast<int32_t>(config::kRadarFaultMs);
+    const bool was_stale = block_stale_.exchange(stale, std::memory_order_acq_rel);
+    if (stale && !was_stale) {
+        ++n_stale_faults_;
+    }
+}
 
-core::DopplerTickSample ZephyrAnalogDopplerSensor::takeSample(uint32_t now_ms) noexcept
+core::DopplerTickSample ZephyrAnalogDopplerSensor::takeSample(uint32_t /*now_ms*/) noexcept
 {
     core::DopplerTickSample out{};
-    if (!initialized_.load(std::memory_order_acquire)) {
+    if (!initialized_.load(std::memory_order_acquire) ||
+        !healthy_.load(std::memory_order_acquire)) {
         return out;
     }
 
-    if (has_block_.load(std::memory_order_acquire)) {
-        const uint32_t last_ms = last_block_ms_.load(std::memory_order_acquire);
-        block_stale_ =
-            static_cast<int32_t>(now_ms - last_ms) >= static_cast<int32_t>(config::kRadarFaultMs);
-    }
-
     if ((shared_slot_.load(std::memory_order_acquire) & kReadyBit) == 0U) {
-        ++n_late_;
         return out;
     }
 
     const uint8_t prev = shared_slot_.exchange(consumer_idx_, std::memory_order_acq_rel);
     consumer_idx_ = prev & kSlotMask;
-    block_stale_ = false;
 
     out.has_sample = true;
-    out.measurement = processor_.processBlock(
-        buffers_[consumer_idx_],
-        meta_[consumer_idx_].measured_fs_hz,
-        meta_[consumer_idx_].max_gap_us,
-        meta_[consumer_idx_].adc_errors,
-        now_ms);
+    out.measurement = slots_[consumer_idx_].meas;
     return out;
 }
 
