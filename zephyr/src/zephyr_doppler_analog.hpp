@@ -14,6 +14,7 @@
 
 #include "config/app_config.hpp"
 #include "config/board_config.hpp"
+#include "core/triple_buffer.hpp"
 #include "drivers/analog_doppler_proc.hpp"
 #include "drivers/sensor_interfaces.hpp"
 
@@ -39,6 +40,7 @@ public:
     {
         return initialized_.load(std::memory_order_acquire) &&
                healthy_.load(std::memory_order_acquire) &&
+               !hw_wedged_.load(std::memory_order_acquire) &&
                !block_stale_.load(std::memory_order_acquire);
     }
     [[nodiscard]] bool isAlive() const noexcept override
@@ -57,9 +59,6 @@ private:
         core::RadarMeasurement meas{};
     };
 
-    static constexpr uint8_t kReadyBit = 0x80U;
-    static constexpr uint8_t kSlotMask = 0x03U;
-
     static void threadEntry(void* p1, void* p2, void* p3) noexcept;
     static enum adc_action adcSequenceCallback(const struct device* dev,
                                                const struct adc_sequence* sequence,
@@ -72,19 +71,19 @@ private:
     drivers::AnalogDopplerProcessor<config::kDopplerFftSize> processor_;
 
     std::array<uint16_t, config::kDopplerBlockSamples> raw_buf_{};
-    uint32_t isr_start_cyc_{0U};
-    uint32_t isr_prev_cyc_{0U};
-    uint32_t isr_end_cyc_{0U};
-    uint32_t isr_max_gap_us_{0U};
+    std::atomic<uint32_t> isr_start_cyc_{0U};
+    std::atomic<uint32_t> isr_prev_cyc_{0U};
+    std::atomic<uint32_t> isr_end_cyc_{0U};
+    std::atomic<uint32_t> isr_max_gap_us_{0U};
+    std::atomic<uint32_t> isr_callbacks_{0U};
 
-    std::array<ProcessedSlot, 3> slots_{};
-    uint8_t producer_idx_{0U};
-    uint8_t consumer_idx_{1U};
-    std::atomic<uint8_t> shared_slot_{2U};
+    core::TripleBuffer<ProcessedSlot> slots_{};
 
     struct k_thread sampler_thread_{};
+    struct k_poll_signal adc_sig_{};
     std::atomic<bool> initialized_{false};
     std::atomic<bool> healthy_{false};
+    std::atomic<bool> hw_wedged_{false};
     std::atomic<bool> has_block_{false};
     std::atomic<bool> latest_alive_{false};
     std::atomic<bool> block_stale_{false};

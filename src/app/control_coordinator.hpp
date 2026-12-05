@@ -99,6 +99,8 @@ private:
     uint32_t ctrl_accum_us_{0U};
     bool ctrl_started_{false};
     bool imu_sample_seen_{false};
+    bool imu_clock_started_{false};
+    uint32_t imu_window_start_ms_{0U};
     uint32_t last_imu_sample_ms_{0U};
     bool update_started_{false};
     uint32_t last_update_ms_{0U};

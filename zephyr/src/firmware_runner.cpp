@@ -16,7 +16,7 @@ static_assert(kLoopPeriodMs >= 1U && (1000U % config::kLoopHz) == 0U,
 
 K_THREAD_STACK_DEFINE(g_control_stack, 3072);
 K_THREAD_STACK_DEFINE(g_display_stack, 3072);
-K_THREAD_STACK_DEFINE(g_telemetry_stack, 2048);
+K_THREAD_STACK_DEFINE(g_telemetry_stack, 3072);
 
 } // namespace
 

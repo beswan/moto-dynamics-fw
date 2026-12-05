@@ -17,6 +17,7 @@ struct SupervisionConfig {
     uint32_t imu_max_errors_per_period{20U};
     uint32_t imu_max_stale_periods{2U};
     uint32_t radar_fault_ms{1500U};
+    uint32_t max_radar_reinit_attempts{3U};
 };
 
 struct SupervisionResult {
@@ -43,7 +44,7 @@ public:
 
     void reset() noexcept;
     void setDisplayFaults(uint32_t display_faults) noexcept { external_display_faults_ = display_faults; }
-    [[nodiscard]] SupervisionResult tick(uint32_t now_ms, uint32_t display_faults = 0U) noexcept;
+    [[nodiscard]] SupervisionResult tick(uint32_t now_ms) noexcept;
     [[nodiscard]] SensorHealthSnapshot evaluateSensorHealth(bool imu_data_fresh) const noexcept;
     [[nodiscard]] uint32_t totalFaultEvents() const noexcept;
 
@@ -60,6 +61,7 @@ private:
     uint32_t imu_stale_ticks_{0U};
     bool radar_fault_pending_{false};
     uint32_t radar_fault_since_ms_{0U};
+    uint32_t radar_reinit_streak_{0U};
     uint32_t reinit_count_{0U};
     uint32_t external_display_faults_{0U};
 };

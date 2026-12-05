@@ -101,8 +101,9 @@ public:
         h.excessive_adc_err = static_cast<size_t>(adc_errors) * 20U > samples.size();
         const bool excessive_gap =
             (cfg_.max_sample_gap_us > 0U && measured_max_gap_us > cfg_.max_sample_gap_us);
-        h.timing_ok = !excessive_gap;
-        if (h.timing_ok && measured_fs_hz > 0.0f) {
+        h.timing_ok =
+            !excessive_gap && std::isfinite(measured_fs_hz) && measured_fs_hz > 0.0f;
+        if (h.timing_ok) {
             const float rel_err = std::fabs(measured_fs_hz - cfg_.fs_hz) / cfg_.fs_hz;
             if (!std::isfinite(rel_err) || rel_err > cfg_.max_fs_deviation_ratio) {
                 h.timing_ok = false;

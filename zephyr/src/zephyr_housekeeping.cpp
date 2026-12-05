@@ -29,7 +29,7 @@ bool ZephyrWatchdog::start() noexcept
 
     int ch = wdt_install_timeout(dev_, &cfg);
     if (ch < 0) {
-        // RP2350 WDT rounds requested periods; fall back to maximum supported window.
+        // Fall back to maximum configured window if the watchdog driver rejects timeout_ms_.
         cfg.window.max = fallback_max_ms_;
         ch = wdt_install_timeout(dev_, &cfg);
     }

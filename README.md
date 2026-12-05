@@ -30,11 +30,11 @@ Mount the board with the USB-C connector pointing forward (`mdf::config::kImuAxi
 
 Strict acyclic dependency graph (`core` & `hal` at base; `drivers` → `hal`/`core`; `app` → `core`/`hal`/`drivers` interfaces; `zephyr` → all):
 
-- **`src/core/`**: `types.hpp` (shared value objects & geometry constants), `MonoBitmap` (hardware-agnostic row-major 1-bpp canvas), `BiquadLowPass`, `SpscRingBuffer<T, N>` (wait-free ISR-to-thread atomic ring buffer), `FftProcessor<N>`, `DopplerSpectrumEstimator<N>`
+- **`src/core/`**: `types.hpp` (shared value objects & geometry constants), `MonoBitmap` (hardware-agnostic row-major 1-bpp canvas), `BiquadLowPass`, `SpscRingBuffer<T, N>` (wait-free ISR-to-thread atomic ring buffer), `TripleBuffer<T>` (lock-free 3-slot latest-value mailbox), `FftProcessor<N>`, `DopplerSpectrumEstimator<N>`
 - **`src/hal/interfaces.hpp`**: `II2cBus` (single-owner-thread contract, non-retrying `readBurstNoRetry()` / `writeRawNoRetry()`), `IWatchdog`, `IStatusLed`
-- **`src/drivers/`**: `IImuSensor`, `IDopplerSensor`, `IDisplay`, `Lsm6ds3Imu` (LSM6DS3TR-C `0x6A` & LSM6DS3 `0x69` register-verified FIFO setup + readback check), `Ssd1306Display` (row-major to SSD1306 page packing + dirty-span flushing), `AnalogDopplerProcessor<N>`, `RadarFrameParser`
+- **`src/drivers/`**: `IImuSensor`, `IDopplerSensor`, `IDisplay`, `Lsm6ds3Imu` (LSM6DS3TR-C `0x6A` & LSM6DS3 `0x69` register-verified FIFO setup + 10-register readback check), `Ssd1306Display` (row-major to SSD1306 page packing + dirty-span flushing), `AnalogDopplerProcessor<N>`, `RadarFrameParser`
 - **`src/app/`**: `ImuDecimator` (non-recursive median-of-3 spike rejection), `DynamicsEstimator`, `SpeedTracker`, `FrameBuffer`, `Font5x7`, `DashboardRenderer`, `TelemetryFormatter`, `FaultSupervisor`, `DisplaySupervisor`, `ControlCoordinator`
-- **`zephyr/src/`**: `ZephyrI2cBus`, `ZephyrWatchdog`, `ZephyrGpioLed`, `ZephyrAnalogDopplerSensor` (ISR timer-paced 10 kHz ADC capture + lock-free triple-buffered processed slots), `ZephyrUartDopplerSensor` (1024-byte ISR ring buffer + UART error tracking), `ZephyrMsgQueue<T, N>`, `FanoutSnapshotPublisher`, `FirmwareRunner`, and `main.cpp` composition root
+- **`zephyr/src/`**: `ZephyrI2cBus` (9-clock GPIO + pinctrl SDA bus recovery), `ZephyrWatchdog`, `ZephyrGpioLed`, `ZephyrAnalogDopplerSensor` (async ISR-timer-paced 10 kHz ADC capture with bounded timeout + lock-free triple-buffered processed slots), `ZephyrUartDopplerSensor` (1024-byte ISR ring buffer + UART error tracking), `ZephyrMsgQueue<T, N>`, `FanoutSnapshotPublisher`, `FirmwareRunner`, and `main.cpp` composition root
 
 ## Build & Flash (Zephyr RTOS v4.5.0)
 

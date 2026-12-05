@@ -15,6 +15,7 @@ ZephyrUartDopplerSensor::ZephyrUartDopplerSensor(const struct device* uart_dev, 
 bool ZephyrUartDopplerSensor::init() noexcept
 {
     ready_ = false;
+    fault_offset_ += parser_.linesBad();
     parser_.reset();
     pending_ = core::RadarMeasurement{};
     has_pending_ = false;
@@ -31,8 +32,6 @@ bool ZephyrUartDopplerSensor::init() noexcept
     rx_ring_.clear();
     rx_overflow_.store(false, std::memory_order_relaxed);
     uart_fault_.store(false, std::memory_order_relaxed);
-    dropped_bytes_.store(0U, std::memory_order_relaxed);
-    uart_errs_.store(0U, std::memory_order_relaxed);
     consecutive_rx_errs_.store(0U, std::memory_order_relaxed);
 
     if (uart_irq_callback_user_data_set(uart_dev_, &ZephyrUartDopplerSensor::isrEntry, this) != 0) {

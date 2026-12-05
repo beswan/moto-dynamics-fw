@@ -75,7 +75,7 @@ bool Ssd1306Display::init() noexcept
     shadow_valid_ = false;
     const uint32_t start_errs = bus_.errorCount();
     for (const auto& step : kInitSequence) {
-        if ((bus_.errorCount() - start_errs) > 4U ||
+        if ((bus_.errorCount() - start_errs) >= 2U ||
             !sendCmd(step.cmd, step.arg, step.has_arg)) {
             n_err_.fetch_add(1U, std::memory_order_relaxed);
             return false;
