@@ -2,10 +2,10 @@
 
 Stand-alone motorcycle dynamics display firmware in **Zephyr RTOS C++20** for the **Seeed Studio XIAO RP2350**.
 
-All inputs are onboard sensors — **no GPS, no Bluetooth, no phone**:
+All inputs are directly wired local sensors — **no GPS, no Bluetooth, no phone**:
 
 - **Speed**: Doppler radar module (analog IF output sampled by the ADC, *or* a digital module reporting speed over UART)
-- **Attitude / g-force**: XIAO onboard LSM6DS3TR-C 6-axis IMU
+- **Attitude / g-force**: External LSM6DS3TR-C / LSM6DS3 6-axis IMU wired on I2C0 (the XIAO RP2350 v1.0 board has no onboard IMU)
 - **Display**: SSD1306 128x64 OLED, dashboard refreshed at **10 Hz**
 
 Written without firmware-side C++ heap allocation (`new`/`delete`/`malloc`), exceptions, or RTTI (linking standard picolibc stdio), using pure virtual hardware abstractions (`II2cBus`, `IImuSensor`, `IDopplerSensor`, `IDisplay`, `IWatchdog`, `IStatusLed`) and deterministic static RTOS memory.
@@ -19,10 +19,10 @@ Written without firmware-side C++ heap allocation (`new`/`delete`/`malloc`), exc
 | D7 | 1 | UART0 RX — to digital radar TX (115200 8N1) |
 | D4 | 6 | I2C1 SDA — OLED (`0x3C`) |
 | D5 | 7 | I2C1 SCL — OLED |
-| D13 | 17 | I2C0 SCL — onboard LSM6DS3TR-C IMU |
-| D14 | 16 | I2C0 SDA — onboard LSM6DS3TR-C IMU |
+| D13 | 17 | I2C0 SCL (bottom pad) — external LSM6DS3TR-C / LSM6DS3 IMU |
+| D14 | 16 | I2C0 SDA (bottom pad) — external LSM6DS3TR-C / LSM6DS3 IMU |
 | Pads | 20/21 | UART1 debug console (`115200 8N1`, via `zephyr/app.overlay`) |
-| — | 25 | User LED (1 Hz heartbeat) |
+| — | 25 | User LED (0.5 Hz blink, 1 toggle/s) |
 
 Mount the board with the USB-C connector pointing forward (`mdf::config::kImuAxisMap` in `config/board_config.hpp` assumes that orientation).
 
@@ -33,8 +33,8 @@ Strict acyclic dependency graph (`core` & `hal` at base; `drivers` → `hal`/`co
 - **`src/core/`**: `types.hpp` (shared value objects & geometry constants), `MonoBitmap` (hardware-agnostic row-major 1-bpp canvas), `BiquadLowPass`, `SpscRingBuffer<T, N>` (wait-free ISR-to-thread atomic ring buffer), `FftProcessor<N>`, `DopplerSpectrumEstimator<N>`
 - **`src/hal/interfaces.hpp`**: `II2cBus` (single-owner-thread contract, non-retrying `readBurstNoRetry()` / `writeRawNoRetry()`), `IWatchdog`, `IStatusLed`
 - **`src/drivers/`**: `IImuSensor`, `IDopplerSensor`, `IDisplay`, `Lsm6ds3Imu` (LSM6DS3TR-C `0x6A` & LSM6DS3 `0x69` register-verified FIFO setup + readback check), `Ssd1306Display` (row-major to SSD1306 page packing + dirty-span flushing), `AnalogDopplerProcessor<N>`, `RadarFrameParser`
-- **`src/app/`**: `ImuDecimator` (non-recursive median-of-3 spike rejection), `DynamicsEstimator`, `SpeedTracker`, `FrameBuffer`, `Font5x7`, `DashboardRenderer`, `TelemetryFormatter`, `FaultSupervisor`, `ControlCoordinator`
-- **`zephyr/src/`**: `ZephyrI2cBus`, `ZephyrWatchdog`, `ZephyrGpioLed`, `ZephyrAnalogDopplerSensor` (lock-free triple-buffered 10 kHz ADC capture), `ZephyrUartDopplerSensor` (1024-byte ISR ring buffer + overflow resync), `ZephyrMsgQueue<T, N>`, `QueueSnapshotPublisher`, `FirmwareRunner`, and `main.cpp` composition root
+- **`src/app/`**: `ImuDecimator` (non-recursive median-of-3 spike rejection), `DynamicsEstimator`, `SpeedTracker`, `FrameBuffer`, `Font5x7`, `DashboardRenderer`, `TelemetryFormatter`, `FaultSupervisor`, `DisplaySupervisor`, `ControlCoordinator`
+- **`zephyr/src/`**: `ZephyrI2cBus`, `ZephyrWatchdog`, `ZephyrGpioLed`, `ZephyrAnalogDopplerSensor` (ISR timer-paced 10 kHz ADC capture + lock-free triple-buffered processed slots), `ZephyrUartDopplerSensor` (1024-byte ISR ring buffer + UART error tracking), `ZephyrMsgQueue<T, N>`, `FanoutSnapshotPublisher`, `FirmwareRunner`, and `main.cpp` composition root
 
 ## Build & Flash (Zephyr RTOS v4.5.0)
 

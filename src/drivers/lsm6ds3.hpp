@@ -23,15 +23,17 @@ public:
 
     static constexpr uint8_t kWhoAmIPlain = 0x69U;
     static constexpr uint8_t kWhoAmITrC = 0x6AU;
+    static constexpr std::array<uint8_t, 2> kDefaultCandidateAddrs{0x6AU, 0x6BU};
 
     explicit Lsm6ds3Imu(hal::II2cBus& bus,
-                        std::array<uint8_t, 2> candidate_addrs = {0x6AU, 0x6BU}) noexcept;
+                        std::array<uint8_t, 2> candidate_addrs = kDefaultCandidateAddrs) noexcept;
 
     [[nodiscard]] bool init() noexcept override;
     [[nodiscard]] std::optional<size_t> readBatch(
         std::span<core::ImuRawSample> out) noexcept override;
 
     [[nodiscard]] bool isHealthy() const noexcept override { return ok_ && !bus_.isBroken(); }
+    [[nodiscard]] uint32_t sampleCount() const noexcept override { return n_samples_; }
     [[nodiscard]] uint32_t errorCount() const noexcept override { return n_errors_; }
     [[nodiscard]] uint32_t overrunCount() const noexcept override { return n_overrun_; }
     [[nodiscard]] uint8_t address() const noexcept override { return addr_; }
@@ -41,14 +43,20 @@ public:
         return core::ImuScale{kGyroScale, kAccelScale};
     }
 
-    [[nodiscard]] uint32_t sampleCount() const noexcept { return n_samples_; }
-
 private:
+    struct ExpectedRegs {
+        uint8_t fth_lo;
+        uint8_t fth_hi;
+        uint8_t fifo_ctrl4;
+        uint8_t ctrl1_xl;
+        uint8_t ctrl4_c;
+        uint8_t ctrl6_c;
+    };
+
     [[nodiscard]] bool readByte(uint8_t reg, uint8_t& val) noexcept;
     [[nodiscard]] bool writeByte(uint8_t reg, uint8_t val) noexcept;
     [[nodiscard]] bool resyncFifo() noexcept;
-    [[nodiscard]] bool verifyRegisters(uint8_t expected_ctrl1_xl, uint8_t expected_fth_lo,
-                                       uint8_t expected_fth_hi) noexcept;
+    [[nodiscard]] bool verifyRegisters(const ExpectedRegs& expected) noexcept;
 
     hal::II2cBus& bus_;
     std::array<uint8_t, 2> candidate_addrs_;

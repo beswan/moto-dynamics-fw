@@ -1,12 +1,6 @@
 /*
- * zephyr_doppler_analog.hpp - lock-free triple-buffered analog Doppler IF sensor
- * using Zephyr ADC and continuous background sampling thread.
- *
- * Priority design note: because Zephyr's RP2350 ADC driver exposes no hardware DMA/timer
- * continuous scan trigger and sampling runs in a busy-wait-paced loop, kSamplerPriority
- * must remain lower (higher numeric value) than control (3) and display (4) so display
- * refreshes cannot starve. Each captured block records measured sample rate and worst-case
- * inter-sample preemption gap so jittered blocks are rejected deterministically.
+ * zephyr_doppler_analog.hpp - ISR-timer-paced 10 kHz analog Doppler IF sensor
+ * using Zephyr ADC sequence callbacks and lock-free triple-buffered processed slots.
  */
 #pragma once
 
@@ -15,6 +9,7 @@
 #include <cstdint>
 
 #include <zephyr/device.h>
+#include <zephyr/drivers/adc.h>
 #include <zephyr/kernel.h>
 
 #include "config/app_config.hpp"
@@ -36,50 +31,69 @@ public:
     void pollFast(uint32_t now_ms) noexcept override;
     [[nodiscard]] core::DopplerTickSample takeSample(uint32_t now_ms) noexcept override;
 
-    [[nodiscard]] bool isReady() const noexcept override { return initialized_; }
+    [[nodiscard]] bool isReady() const noexcept override
+    {
+        return initialized_.load(std::memory_order_acquire);
+    }
+    [[nodiscard]] bool isHealthy() const noexcept override
+    {
+        return initialized_.load(std::memory_order_acquire) &&
+               healthy_.load(std::memory_order_acquire) &&
+               !block_stale_.load(std::memory_order_acquire);
+    }
     [[nodiscard]] bool isAlive() const noexcept override
     {
-        return has_block_.load(std::memory_order_acquire) && !block_stale_ &&
-               processor_.isAlive();
+        return isHealthy() && has_block_.load(std::memory_order_acquire) &&
+               latest_alive_.load(std::memory_order_acquire);
     }
     [[nodiscard]] uint32_t faultCount() const noexcept override
     {
-        return n_late_ + processor_.saturatedCount() + processor_.timingInvalidCount();
+        return n_stale_faults_ + proc_faults_.load(std::memory_order_relaxed) +
+               adc_err_faults_.load(std::memory_order_relaxed);
     }
 
-    [[nodiscard]] uint32_t lateCount() const noexcept { return n_late_; }
-
 private:
-    struct BlockMeta {
-        float measured_fs_hz{0.0f};
-        uint32_t max_gap_us{0U};
-        uint32_t adc_errors{0U};
+    struct ProcessedSlot {
+        core::RadarMeasurement meas{};
     };
 
     static constexpr uint8_t kReadyBit = 0x80U;
     static constexpr uint8_t kSlotMask = 0x03U;
 
     static void threadEntry(void* p1, void* p2, void* p3) noexcept;
+    static enum adc_action adcSequenceCallback(const struct device* dev,
+                                               const struct adc_sequence* sequence,
+                                               uint16_t sampling_index) noexcept;
+    void handleSampleIsr(uint16_t sampling_index) noexcept;
     void samplerLoop() noexcept;
-    [[nodiscard]] bool readOne(uint16_t& sample_out) noexcept;
 
     const struct device* adc_dev_{nullptr};
     uint8_t channel_id_{0U};
     drivers::AnalogDopplerProcessor<config::kDopplerFftSize> processor_;
 
-    std::array<std::array<uint16_t, config::kDopplerBlockSamples>, 3> buffers_{};
-    std::array<BlockMeta, 3> meta_{};
+    std::array<uint16_t, config::kDopplerBlockSamples> raw_buf_{};
+    uint32_t isr_start_cyc_{0U};
+    uint32_t isr_prev_cyc_{0U};
+    uint32_t isr_end_cyc_{0U};
+    uint32_t isr_max_gap_us_{0U};
+
+    std::array<ProcessedSlot, 3> slots_{};
     uint8_t producer_idx_{0U};
     uint8_t consumer_idx_{1U};
     std::atomic<uint8_t> shared_slot_{2U};
 
     struct k_thread sampler_thread_{};
     std::atomic<bool> initialized_{false};
+    std::atomic<bool> healthy_{false};
     std::atomic<bool> has_block_{false};
+    std::atomic<bool> latest_alive_{false};
+    std::atomic<bool> block_stale_{false};
+    std::atomic<uint32_t> init_ms_{0U};
     std::atomic<uint32_t> last_block_ms_{0U};
-    bool block_stale_{false};
+    std::atomic<uint32_t> proc_faults_{0U};
+    std::atomic<uint32_t> adc_err_faults_{0U};
     bool thread_started_{false};
-    uint32_t n_late_{0U};
+    uint32_t n_stale_faults_{0U};
 };
 
 } // namespace mdf::zephyr_drivers

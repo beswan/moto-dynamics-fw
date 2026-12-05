@@ -27,6 +27,7 @@ public:
         std::span<core::ImuRawSample> out) noexcept = 0;
 
     [[nodiscard]] virtual bool isHealthy() const noexcept = 0;
+    [[nodiscard]] virtual uint32_t sampleCount() const noexcept = 0;
     [[nodiscard]] virtual uint32_t errorCount() const noexcept = 0;
     [[nodiscard]] virtual uint32_t overrunCount() const noexcept = 0;
     [[nodiscard]] virtual uint8_t address() const noexcept = 0;
@@ -52,6 +53,8 @@ public:
     [[nodiscard]] virtual core::DopplerTickSample takeSample(uint32_t now_ms) noexcept = 0;
 
     [[nodiscard]] virtual bool isReady() const noexcept = 0;
+    /// Runtime peripheral/sampler health (distinct from RF/byte signal presence isAlive()).
+    [[nodiscard]] virtual bool isHealthy() const noexcept = 0;
     [[nodiscard]] virtual bool isAlive() const noexcept = 0;
     [[nodiscard]] virtual uint32_t faultCount() const noexcept = 0;
 
@@ -71,7 +74,9 @@ public:
 
     [[nodiscard]] virtual size_t frameBytes() const noexcept = 0;
     [[nodiscard]] virtual bool init() noexcept = 0;
-    [[nodiscard]] virtual bool flush(std::span<const uint8_t> row_major_fb) noexcept = 0;
+    [[nodiscard]] virtual bool flush(
+        std::span<const uint8_t, core::kDisplayFrameBytes> row_major_fb) noexcept = 0;
+    [[nodiscard]] virtual uint32_t errorCount() const noexcept = 0;
 
 protected:
     IDisplay() = default;

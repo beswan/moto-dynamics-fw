@@ -9,11 +9,7 @@ project(moto_dynamics_fw_zephyr LANGUAGES C CXX ASM)
 
 set(MDF_ROOT ${CMAKE_CURRENT_SOURCE_DIR}/..)
 
-target_sources(app PRIVATE
-  src/main.cpp
-  src/firmware_runner.cpp
-  src/zephyr_housekeeping.cpp
-  src/zephyr_i2c_bus.cpp
+set(MDF_PORTABLE_SOURCES
   ${MDF_ROOT}/src/core/dsp.cpp
   ${MDF_ROOT}/src/core/filter.cpp
   ${MDF_ROOT}/src/app/control_coordinator.cpp
@@ -29,13 +25,26 @@ target_sources(app PRIVATE
   ${MDF_ROOT}/src/drivers/ssd1306.cpp
 )
 
+target_sources(app PRIVATE
+  src/main.cpp
+  src/firmware_runner.cpp
+  src/zephyr_housekeeping.cpp
+  src/zephyr_i2c_bus.cpp
+  ${MDF_PORTABLE_SOURCES}
+)
+
 target_include_directories(app PRIVATE
   ${CMAKE_CURRENT_SOURCE_DIR}/src
   ${MDF_ROOT}
   ${MDF_ROOT}/src
 )
 
-target_compile_options(app PRIVATE -Wall -Wextra -Werror)
+# Zephyr kernel C headers trigger -Wconversion, so enable strict -Wconversion/-Wpedantic
+# on all hardware-independent C++20 units alongside target-wide -Wall -Wextra -Werror -Wshadow.
+target_compile_options(app PRIVATE -Wall -Wextra -Werror -Wshadow)
+set_source_files_properties(${MDF_PORTABLE_SOURCES} PROPERTIES
+  COMPILE_OPTIONS "-Wconversion;-Wpedantic"
+)
 
 if(CONFIG_MDF_DOPPLER_SOURCE_UART)
   target_sources(app PRIVATE src/zephyr_doppler_uart.cpp)

@@ -145,7 +145,24 @@ public:
             return false;
         }
 
+        // Remove DC, apply cached Hann window, and zero-pad up to FftN.
         const size_t n = raw.size();
+        if (n != cached_n_) {
+            float wsum = 0.0f;
+            for (size_t i = 0; i < n; ++i) {
+                const float w =
+                    0.5f -
+                    0.5f * std::cos(kTwoPi * static_cast<float>(i) / static_cast<float>(n - 1U));
+                hann_[i] = w;
+                wsum += w;
+            }
+            hann_sum_ = wsum;
+            cached_n_ = n;
+        }
+        if (hann_sum_ <= 0.0f) {
+            return false;
+        }
+
         const float scale = full_scale_v / 4095.0f;
 
         float mean = 0.0f;
@@ -154,18 +171,9 @@ public:
         }
         mean /= static_cast<float>(n);
 
-        // Remove DC, apply a Hann window, and zero-pad up to FftN.
-        float wsum = 0.0f;
         for (size_t i = 0; i < n; ++i) {
-            const float w =
-                0.5f -
-                0.5f * std::cos(kTwoPi * static_cast<float>(i) / static_cast<float>(n - 1U));
-            re_[i] = (static_cast<float>(raw[i]) - mean) * scale * w;
+            re_[i] = (static_cast<float>(raw[i]) - mean) * scale * hann_[i];
             im_[i] = 0.0f;
-            wsum += w;
-        }
-        if (wsum <= 0.0f) {
-            return false;
         }
         for (size_t i = n; i < FftN; ++i) {
             re_[i] = 0.0f;
@@ -173,13 +181,16 @@ public:
         }
 
         fft_.forward(re_, im_);
-        return estimateDopplerSpectrumFromFft(re_, im_, mag_scratch_, fs_hz, wsum, band, out);
+        return estimateDopplerSpectrumFromFft(re_, im_, mag_scratch_, fs_hz, hann_sum_, band, out);
     }
 
     [[nodiscard]] const FftProcessor<FftN>& fft() const noexcept { return fft_; }
 
 private:
     FftProcessor<FftN> fft_{};
+    std::array<float, FftN> hann_{};
+    float hann_sum_{0.0f};
+    size_t cached_n_{0U};
     std::array<float, FftN> re_{};
     std::array<float, FftN> im_{};
     std::array<float, FftN / 2U> mag_scratch_{};
