@@ -7,6 +7,7 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <type_traits>
 
 namespace mdf::core {
 
@@ -57,6 +58,8 @@ private:
 /// Single-producer / single-consumer wait-free ring buffer (suitable for ISR -> thread).
 template <typename T, size_t Capacity>
 class SpscRingBuffer {
+    static_assert(std::is_trivially_copyable_v<T>,
+                  "SpscRingBuffer element type must be trivially copyable for ISR safety");
     static_assert(Capacity >= 2 && (Capacity & (Capacity - 1)) == 0,
                   "SpscRingBuffer capacity must be a power of two >= 2");
     static_assert(std::atomic<size_t>::is_always_lock_free,
@@ -98,6 +101,7 @@ public:
         return tail_.load(std::memory_order_acquire) == head_.load(std::memory_order_acquire);
     }
 
+    /// Precondition: only invoke when both producer (e.g. IRQ disabled) and consumer are stopped.
     void clear() noexcept
     {
         head_.store(0U, std::memory_order_relaxed);

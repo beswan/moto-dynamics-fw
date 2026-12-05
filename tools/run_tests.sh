@@ -12,14 +12,16 @@ if [ -z "$CXX" ]; then
     echo "No C++ compiler found. Set CXX=/path/to/compiler." >&2
     exit 2
 fi
-OUT="${TMPDIR:-/tmp}/mdf_tests"
-mkdir -p "$OUT"
+OUT="$(mktemp -d "${TMPDIR:-/tmp}/mdf_tests.XXXXXX")"
+trap 'rm -rf "$OUT"' EXIT
 # shellcheck disable=SC2086
-"$CXX" -std=c++20 -Wall -Wextra -Werror -Wpedantic -O2 -g -I . -I src -o "$OUT/test_main" \
+"$CXX" -std=c++20 -Wall -Wextra -Werror -Wpedantic -Wconversion -Wshadow -O2 -g \
+    -I . -I src -o "$OUT/test_main" \
     tests/test_main.cpp \
     src/core/dsp.cpp src/core/filter.cpp \
-    src/app/dynamics.cpp src/app/imu_decimator.cpp src/app/radar_parser.cpp \
+    src/app/control_coordinator.cpp src/app/dynamics.cpp src/app/font5x7.cpp \
+    src/app/imu_decimator.cpp src/app/radar_parser.cpp \
     src/app/render.cpp src/app/speed_tracker.cpp src/app/telemetry.cpp \
-    src/drivers/analog_doppler_proc.cpp src/drivers/font5x7.cpp \
+    src/drivers/analog_doppler_proc.cpp \
     src/drivers/lsm6ds3.cpp src/drivers/ssd1306.cpp -lm
 "$OUT/test_main"

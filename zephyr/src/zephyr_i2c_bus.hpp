@@ -23,6 +23,8 @@ public:
                                 std::span<const uint8_t> data) noexcept override;
     [[nodiscard]] bool readReg(uint8_t addr, uint8_t reg,
                                std::span<uint8_t> out) noexcept override;
+    [[nodiscard]] bool readBurstNoRetry(uint8_t addr, uint8_t reg,
+                                        std::span<uint8_t> out) noexcept override;
     [[nodiscard]] bool writeRaw(uint8_t addr, std::span<const uint8_t> data) noexcept override;
     [[nodiscard]] bool probe(uint8_t addr) noexcept override;
     void recover() noexcept override;
@@ -35,7 +37,8 @@ private:
     [[nodiscard]] bool transferOnce(uint8_t addr, std::span<const uint8_t> w,
                                     std::span<uint8_t> r) noexcept;
     [[nodiscard]] bool attempt(uint8_t addr, std::span<const uint8_t> w,
-                               std::span<uint8_t> r) noexcept;
+                               std::span<uint8_t> r, bool allow_retry) noexcept;
+    void recordResult(bool ok) noexcept;
 
     const struct device* dev_{nullptr};
     uint32_t n_errors_{0U};

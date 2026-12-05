@@ -1,12 +1,12 @@
 /*
- * speed_tracker.hpp - alpha-beta speed tracker with outlier rejection and lost-signal hold.
+ * speed_tracker.hpp - alpha-beta speed tracker with zero-lag median-of-3 spike rejection.
  */
 #pragma once
 
 #include <array>
 #include <cstdint>
 
-#include "drivers/sensor_interfaces.hpp"
+#include "core/types.hpp"
 
 namespace mdf::app {
 
@@ -32,7 +32,7 @@ public:
     void reset() noexcept;
 
     /// Called at the 10 Hz update rate. Pass nullptr when no new valid measurement arrived.
-    void update(const drivers::RadarMeasurement* meas, uint32_t now_ms, float dt_s) noexcept;
+    void update(const core::RadarMeasurement* meas, uint32_t now_ms, float dt_s) noexcept;
 
     [[nodiscard]] SpeedSnapshot snapshot() const noexcept
     {

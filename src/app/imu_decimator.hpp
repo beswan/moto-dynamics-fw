@@ -1,14 +1,13 @@
 /*
- * imu_decimator.hpp - decimates 833 Hz raw IMU bursts into 100 Hz body-frame samples
- * with per-channel median-of-3 spike rejection.
+ * imu_decimator.hpp - decimates high-ODR raw IMU bursts into body-frame samples
+ * with non-recursive median-of-3 spike rejection across consecutive windows.
  */
 #pragma once
 
 #include <array>
 #include <optional>
 
-#include "config/board_config.hpp"
-#include "drivers/sensor_interfaces.hpp"
+#include "core/types.hpp"
 
 namespace mdf::app {
 
@@ -24,17 +23,20 @@ struct ImuSample {
 class ImuDecimator {
 public:
     using AxisMap = std::array<std::array<float, 3>, 3>;
+    static constexpr int kMaxWindowSamples = 64;
 
-    explicit ImuDecimator(const AxisMap& axis_map = config::kImuAxisMap) noexcept;
+    ImuDecimator(const AxisMap& axis_map, const core::ImuScale& scale) noexcept;
 
-    void push(const drivers::ImuRawSample& raw) noexcept;
+    void configure(const AxisMap& axis_map, const core::ImuScale& scale) noexcept;
+    void push(const core::ImuRawSample& raw) noexcept;
     [[nodiscard]] std::optional<ImuSample> pop() noexcept;
     void reset() noexcept;
 
     [[nodiscard]] int pendingCount() const noexcept { return count_; }
 
 private:
-    AxisMap axis_map_{};
+    AxisMap axis_map_{{{1.0f, 0.0f, 0.0f}, {0.0f, 1.0f, 0.0f}, {0.0f, 0.0f, 1.0f}}};
+    core::ImuScale scale_{};
     std::array<float, 6> sum_{};
     int count_{0};
     std::array<std::array<float, 6>, 3> hist_{};

@@ -7,19 +7,17 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
-#include <optional>
 #include <span>
 
-#include "config/board_config.hpp"
 #include "core/filter.hpp"
 
 namespace mdf::core {
 
 struct DopplerBand {
-    float f_min_hz{30.0f};
-    float f_max_hz{4500.0f};
-    float min_snr_db{8.0f};
-    float min_amp_v{0.02f};
+    float f_min_hz{0.0f};
+    float f_max_hz{0.0f};
+    float min_snr_db{0.0f};
+    float min_amp_v{0.0f};
 };
 
 struct DopplerResult {
@@ -41,10 +39,20 @@ struct DopplerResult {
 /// True when more than 2 % of samples touch the 12-bit ADC rails.
 [[nodiscard]] bool isAdcSaturated(std::span<const uint16_t> raw) noexcept;
 
+/// Estimates dominant Doppler tone from an already-transformed complex FFT buffer.
+[[nodiscard]] bool estimateDopplerSpectrumFromFft(std::span<const float> re,
+                                                  std::span<const float> im,
+                                                  std::span<float> mag_scratch,
+                                                  float fs_hz,
+                                                  float wsum,
+                                                  const DopplerBand& band,
+                                                  DopplerResult& out) noexcept;
+
 /// Fixed-size iterative radix-2 Cooley-Tukey FFT processor (zero heap allocation).
 template <size_t N>
 class FftProcessor {
-    static_assert(N >= 2 && (N & (N - 1)) == 0, "FftProcessor size must be power of two");
+    static_assert(N >= 2 && N <= 65536U && (N & (N - 1U)) == 0U,
+                  "FftProcessor size must be a power of two in [2, 65536]");
 
 public:
     static constexpr size_t kSize = N;
@@ -68,6 +76,11 @@ public:
             bit_rev_[i] = static_cast<uint16_t>(r);
         }
     }
+
+    FftProcessor(const FftProcessor&) = delete;
+    FftProcessor& operator=(const FftProcessor&) = delete;
+    FftProcessor(FftProcessor&&) = delete;
+    FftProcessor& operator=(FftProcessor&&) = delete;
 
     /// In-place forward FFT on caller-provided buffers (reentrant/const).
     void forward(std::span<float, N> re, std::span<float, N> im) const noexcept
@@ -110,10 +123,11 @@ private:
     std::array<uint16_t, N> bit_rev_{};
 };
 
-/// Stateful FFT workspace for estimating the dominant Doppler tone in 12-bit ADC blocks.
+/// Parameterized FFT workspace for estimating the dominant Doppler tone in 12-bit ADC blocks.
+template <size_t FftN = 2048U>
 class DopplerSpectrumEstimator {
 public:
-    static constexpr size_t kFftSize = config::kDopplerFftSize;
+    static constexpr size_t kFftSize = FftN;
 
     DopplerSpectrumEstimator() noexcept = default;
 
@@ -123,15 +137,52 @@ public:
     DopplerSpectrumEstimator& operator=(DopplerSpectrumEstimator&&) = delete;
 
     [[nodiscard]] bool estimate(std::span<const uint16_t> raw, float fs_hz, float full_scale_v,
-                                const DopplerBand& band, DopplerResult& out) noexcept;
+                                const DopplerBand& band, DopplerResult& out) noexcept
+    {
+        out = DopplerResult{};
+        if (raw.size() < 2U || raw.size() > FftN || fs_hz <= 0.0f || full_scale_v <= 0.0f ||
+            band.f_max_hz <= band.f_min_hz) {
+            return false;
+        }
 
-    [[nodiscard]] const FftProcessor<kFftSize>& fft() const noexcept { return fft_; }
+        const size_t n = raw.size();
+        const float scale = full_scale_v / 4095.0f;
+
+        float mean = 0.0f;
+        for (const uint16_t s : raw) {
+            mean += static_cast<float>(s);
+        }
+        mean /= static_cast<float>(n);
+
+        // Remove DC, apply a Hann window, and zero-pad up to FftN.
+        float wsum = 0.0f;
+        for (size_t i = 0; i < n; ++i) {
+            const float w =
+                0.5f -
+                0.5f * std::cos(kTwoPi * static_cast<float>(i) / static_cast<float>(n - 1U));
+            re_[i] = (static_cast<float>(raw[i]) - mean) * scale * w;
+            im_[i] = 0.0f;
+            wsum += w;
+        }
+        if (wsum <= 0.0f) {
+            return false;
+        }
+        for (size_t i = n; i < FftN; ++i) {
+            re_[i] = 0.0f;
+            im_[i] = 0.0f;
+        }
+
+        fft_.forward(re_, im_);
+        return estimateDopplerSpectrumFromFft(re_, im_, mag_scratch_, fs_hz, wsum, band, out);
+    }
+
+    [[nodiscard]] const FftProcessor<FftN>& fft() const noexcept { return fft_; }
 
 private:
-    FftProcessor<kFftSize> fft_{};
-    std::array<float, kFftSize> re_{};
-    std::array<float, kFftSize> im_{};
-    std::array<float, 512> mag_scratch_{};
+    FftProcessor<FftN> fft_{};
+    std::array<float, FftN> re_{};
+    std::array<float, FftN> im_{};
+    std::array<float, 1024> mag_scratch_{};
 };
 
 } // namespace mdf::core

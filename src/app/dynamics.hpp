@@ -18,6 +18,7 @@ namespace mdf::app {
 inline constexpr float kGravityMps2 = 9.80665f;
 
 struct DynamicsConfig {
+    float control_hz{100.0f}; // expected attitude update frequency
     float tau_acc_s{0.5f};    // correction time constant, accelerometer tilt
     float tau_dyn_s{2.5f};    // correction time constant, cornering relation
     float tau_bias_s{2.0f};   // gyro bias learning time constant
@@ -28,6 +29,7 @@ struct DynamicsConfig {
     float still_rate{0.04f};  // |gyro| below this [rad/s] counts as not rotating
     float accel_lpf_hz{6.0f};
     float roll_limit{1.2f};   // rad, sanity clamp
+    float max_gyro_bias{0.2f};// rad/s, bias clamp
 };
 
 struct DynamicsOutput {
@@ -38,14 +40,14 @@ struct DynamicsOutput {
     float g_long{0.0f};    // longitudinal acceleration, + forward [g]
     float g_lat{0.0f};     // lateral acceleration, + right [g]
     float g_mag{0.0f};     // |gravity + linear acceleration| [g]
-    float g_dir_deg{0.0f}; // tilt of combined vector from body +z axis, + right [deg]
+    float g_dir_deg{0.0f}; // atan2(-ay, az) [deg]: direction of measured specific force from +z toward -y
     bool valid{false};
     bool still{false};
     float roll_peak_deg{0.0f};
     float g_long_max{0.0f};
-    float g_long_min{0.0f};
+    float g_long_min{0.0f}; // signed minimum (<= 0 during braking)
     float g_lat_max{0.0f};
-    float g_lat_min{0.0f};
+    float g_lat_min{0.0f};  // signed minimum (<= 0 during left cornering)
 };
 
 class DynamicsEstimator {
@@ -55,10 +57,10 @@ public:
     void configure(const DynamicsConfig& cfg) noexcept;
     void reset() noexcept;
 
-    /// Called with every decimated IMU sample (100 Hz).
+    /// Called with every decimated IMU sample (100 Hz nominal).
     void update(const ImuSample& s, float speed_mps, bool speed_valid, float dt_s) noexcept;
 
-    /// Refreshes peak-hold decay at the display rate (10 Hz).
+    /// Refreshes peak-hold decay at the display rate (10 Hz nominal).
     void updatePeaks(float dt_s) noexcept;
 
     [[nodiscard]] const DynamicsOutput& output() const noexcept { return out_; }

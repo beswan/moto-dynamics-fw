@@ -16,13 +16,14 @@ target_sources(app PRIVATE
   src/zephyr_i2c_bus.cpp
   ${MDF_ROOT}/src/core/dsp.cpp
   ${MDF_ROOT}/src/core/filter.cpp
+  ${MDF_ROOT}/src/app/control_coordinator.cpp
   ${MDF_ROOT}/src/app/dynamics.cpp
+  ${MDF_ROOT}/src/app/font5x7.cpp
   ${MDF_ROOT}/src/app/imu_decimator.cpp
   ${MDF_ROOT}/src/app/radar_parser.cpp
   ${MDF_ROOT}/src/app/render.cpp
   ${MDF_ROOT}/src/app/speed_tracker.cpp
   ${MDF_ROOT}/src/app/telemetry.cpp
-  ${MDF_ROOT}/src/drivers/font5x7.cpp
   ${MDF_ROOT}/src/drivers/lsm6ds3.cpp
   ${MDF_ROOT}/src/drivers/ssd1306.cpp
 )

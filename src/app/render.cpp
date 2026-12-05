@@ -4,24 +4,18 @@
 #include <cmath>
 #include <cstdio>
 
+#include "app/font5x7.hpp"
 #include "core/filter.hpp"
-#include "drivers/font5x7.hpp"
 
 namespace mdf::app {
 
 namespace {
 
-void drawCenteredBar(FrameBuffer& fb, int x, int y, int w, int h, float value,
-                     float center_tick) noexcept
+void drawCenteredBar(FrameBuffer& fb, int x, int y, int w, int h, float value) noexcept
 {
     const int cx = x + w / 2;
     fb.drawRect(x, y, w, h);
     fb.drawVLine(cx, y, y + h - 1);
-    if (center_tick > 0.0f) {
-        const int off = static_cast<int>(center_tick * static_cast<float>(w / 2));
-        fb.drawVLine(cx + off, y, y + h - 1);
-        fb.drawVLine(cx - off, y, y + h - 1);
-    }
 
     value = core::clampValue(value, -1.0f, 1.0f);
     const int half = w / 2 - 1;
@@ -35,7 +29,22 @@ void drawCenteredBar(FrameBuffer& fb, int x, int y, int w, int h, float value,
 
 void formatSigned(std::span<char> out, float v, int width, int decimals) noexcept
 {
-    std::snprintf(out.data(), out.size(), "%+*.*f", width, decimals, static_cast<double>(v));
+    if (out.empty()) {
+        return;
+    }
+    const int n =
+        std::snprintf(out.data(), out.size(), "%+*.*f", width, decimals, static_cast<double>(v));
+    if (n < 0 || static_cast<size_t>(n) >= out.size()) {
+        std::snprintf(out.data(), out.size(), "--");
+    }
+}
+
+[[nodiscard]] const char* imuStatusLabel(const RenderStatus& st) noexcept
+{
+    if (!st.imu_ok) {
+        return "IMU --";
+    }
+    return st.attitude_ok ? "IMU OK" : "IMU AL";
 }
 
 } // namespace
@@ -49,8 +58,7 @@ void FrameBuffer::setPixel(int x, int y) noexcept
 {
     if (static_cast<unsigned>(x) < static_cast<unsigned>(kWidth) &&
         static_cast<unsigned>(y) < static_cast<unsigned>(kHeight)) {
-        const size_t idx =
-            static_cast<size_t>((y >> 3) * kWidth + x);
+        const size_t idx = static_cast<size_t>((y >> 3) * kWidth + x);
         buf_[idx] |= static_cast<uint8_t>(1U << (y & 7));
     }
 }
@@ -95,10 +103,10 @@ void FrameBuffer::drawText(int x, int y, std::string_view s, int scale) noexcept
         return;
     }
     for (const char ch : s) {
-        const auto glyph = drivers::Font5x7::glyph(ch);
+        const auto glyph = Font5x7::glyph(ch);
         if (!glyph.empty()) {
-            for (int col = 0; col < drivers::Font5x7::kGlyphWidth; ++col) {
-                for (int row = 0; row < drivers::Font5x7::kGlyphHeight; ++row) {
+            for (int col = 0; col < Font5x7::kGlyphWidth; ++col) {
+                for (int row = 0; row < Font5x7::kGlyphHeight; ++row) {
                     if ((glyph[static_cast<size_t>(col)] & (1U << row)) != 0U) {
                         for (int dy = 0; dy < scale; ++dy) {
                             for (int dx = 0; dx < scale; ++dx) {
@@ -109,7 +117,7 @@ void FrameBuffer::drawText(int x, int y, std::string_view s, int scale) noexcept
                 }
             }
         }
-        x += (drivers::Font5x7::kGlyphWidth + 1) * scale;
+        x += (Font5x7::kGlyphWidth + 1) * scale;
     }
 }
 
@@ -120,7 +128,7 @@ void DashboardRenderer::render(FrameBuffer& fb, const RenderStatus& st, const Dy
 
     // Status line
     fb.drawText(0, 0, st.radar_ok ? "RADAR OK" : "RADAR --", 1);
-    fb.drawText(66, 0, st.imu_ok ? "IMU OK" : "IMU --", 1);
+    fb.drawText(66, 0, imuStatusLabel(st), 1);
     if (st.heartbeat) {
         fb.fillRect(122, 1, 5, 5);
     }
@@ -133,15 +141,16 @@ void DashboardRenderer::render(FrameBuffer& fb, const RenderStatus& st, const Dy
     } else {
         std::snprintf(buf.data(), buf.size(), "--");
     }
-    const int sx = 3 * 24 - drivers::Font5x7::textWidth(buf.data(), 4);
-    fb.drawText(sx, 10, buf.data(), 4);
+    const std::string_view speed_sv(buf.data());
+    const int sx = 3 * 24 - Font5x7::textWidth(speed_sv, 4);
+    fb.drawText(sx, 10, speed_sv, 4);
     fb.drawText(2, 41, "KM/H", 1);
 
     // Lean angle
     fb.drawText(74, 10, "LEAN", 1);
     if (dyn.valid) {
         std::array<char, 16> deg_buf{};
-        formatSigned(deg_buf, dyn.roll_deg, 3, 0);
+        formatSigned(deg_buf, core::clampValue(dyn.roll_deg, -99.0f, 99.0f), 3, 0);
         std::snprintf(buf.data(), buf.size(), "%s\x01", deg_buf.data());
     } else {
         std::snprintf(buf.data(), buf.size(), "--");
@@ -166,8 +175,8 @@ void DashboardRenderer::render(FrameBuffer& fb, const RenderStatus& st, const Dy
             fb.fillRect(bx + bw / 2 - len, by + 1, len, bh - 2);
         }
         if (dyn.valid && std::fabs(dyn.roll_peak_deg) > 1.0f) {
-            const int px =
-                bx + bw / 2 + static_cast<int>((dyn.roll_peak_deg / 60.0f) * static_cast<float>(half));
+            const float peak_norm = core::clampValue(dyn.roll_peak_deg / 60.0f, -1.0f, 1.0f);
+            const int px = bx + bw / 2 + static_cast<int>(peak_norm * static_cast<float>(half));
             fb.drawVLine(px, by, by + bh - 1);
         }
     }
@@ -202,9 +211,9 @@ void DashboardRenderer::render(FrameBuffer& fb, const RenderStatus& st, const Dy
 
     // Longitudinal (L) and lateral cornering (C) g bars
     fb.drawText(0, 52, "L", 1);
-    drawCenteredBar(fb, 8, 52, 120, 5, dyn.valid ? (dyn.g_long / 1.5f) : 0.0f, 0.0f);
+    drawCenteredBar(fb, 8, 52, 120, 5, dyn.valid ? (dyn.g_long / 1.5f) : 0.0f);
     fb.drawText(0, 59, "C", 1);
-    drawCenteredBar(fb, 8, 59, 120, 5, dyn.valid ? (dyn.g_lat / 1.5f) : 0.0f, 0.0f);
+    drawCenteredBar(fb, 8, 59, 120, 5, dyn.valid ? (dyn.g_lat / 1.5f) : 0.0f);
 }
 
 } // namespace mdf::app

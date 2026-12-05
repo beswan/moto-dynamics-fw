@@ -4,12 +4,15 @@
 
 namespace mdf::app {
 
-size_t TelemetryFormatter::formatCsvLine(std::span<char> out, uint32_t now_ms,
-                                         const SpeedSnapshot& spd, const DynamicsOutput& dyn,
-                                         float snr_db) noexcept
+bool TelemetryFormatter::formatCsvLine(std::span<char> out, uint32_t now_ms,
+                                       const SpeedSnapshot& spd, const DynamicsOutput& dyn,
+                                       float snr_db, size_t* written_out) noexcept
 {
+    if (written_out != nullptr) {
+        *written_out = 0U;
+    }
     if (out.empty()) {
-        return 0U;
+        return false;
     }
     const int n = std::snprintf(
         out.data(), out.size(),
@@ -25,10 +28,14 @@ size_t TelemetryFormatter::formatCsvLine(std::span<char> out, uint32_t now_ms,
         static_cast<double>(snr_db));
     if (n < 0) {
         out[0] = '\0';
-        return 0U;
+        return false;
     }
-    const size_t written = static_cast<size_t>(n);
-    return (written < out.size()) ? written : (out.size() - 1U);
+    const auto written = static_cast<size_t>(n);
+    const bool fit = written < out.size();
+    if (written_out != nullptr) {
+        *written_out = fit ? written : (out.size() - 1U);
+    }
+    return fit;
 }
 
 } // namespace mdf::app

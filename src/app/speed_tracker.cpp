@@ -14,7 +14,7 @@ SpeedTracker::SpeedTracker(const SpeedConfig& cfg) noexcept
 void SpeedTracker::configure(const SpeedConfig& cfg) noexcept
 {
     cfg_ = cfg;
-    if (cfg_.tau_s <= 1e-4f) {
+    if (!std::isfinite(cfg_.tau_s) || cfg_.tau_s <= 1e-4f) {
         cfg_.tau_s = 0.20f;
     }
     reset();
@@ -33,29 +33,28 @@ void SpeedTracker::reset() noexcept
     initialized_ = false;
 }
 
-void SpeedTracker::update(const drivers::RadarMeasurement* meas, uint32_t now_ms,
+void SpeedTracker::update(const core::RadarMeasurement* meas, uint32_t now_ms,
                           float dt_s) noexcept
 {
-    if (dt_s <= 0.0f || dt_s > 0.5f) {
+    if (!std::isfinite(dt_s) || dt_s <= 0.0f) {
         dt_s = 0.1f;
+    } else {
+        dt_s = core::clampValue(dt_s, 1e-3f, 0.5f);
     }
 
-    if (meas != nullptr && meas->valid) {
-        // Median-of-3 removes single-block vibrational outliers.
-        float v = meas->speed_kmh;
-        if (hist_n_ >= 3) {
-            v = core::median3(hist_[0], hist_[1], hist_[2]);
-        }
+    if (meas != nullptr && meas->valid && std::isfinite(meas->speed_kmh)) {
+        // Push raw reading BEFORE taking median-of-3 so m(t) participates immediately.
         hist_[0] = hist_[1];
         hist_[1] = hist_[2];
         hist_[2] = meas->speed_kmh;
         if (hist_n_ < 3) {
             ++hist_n_;
         }
+        const float v = (hist_n_ >= 3) ? core::median3(hist_[0], hist_[1], hist_[2]) : meas->speed_kmh;
         last_valid_ms_ = now_ms;
 
-        if (!initialized_) {
-            // Power-on while already rolling: initialize at the measured speed.
+        if (!initialized_ || !valid_) {
+            // Power-on or reacquisition after signal loss: start cleanly at measured speed.
             initialized_ = true;
             speed_kmh_ = meas->speed_kmh;
             accel_mps2_ = 0.0f;
@@ -84,6 +83,8 @@ void SpeedTracker::update(const drivers::RadarMeasurement* meas, uint32_t now_ms
                 valid_ = true;
             } else {
                 valid_ = false;
+                hist_n_ = 0; // discard stale pre-dropout history
+                hist_.fill(0.0f);
             }
         }
         if (valid_) {
@@ -108,7 +109,7 @@ void SpeedTracker::update(const drivers::RadarMeasurement* meas, uint32_t now_ms
     if (stationary_) {
         speed_kmh_ = 0.0f;
         accel_mps2_ = 0.0f;
-        hist_n_ = 0; // avoid stalling restart on stale zeros
+        hist_n_ = 0;
     }
 }
 

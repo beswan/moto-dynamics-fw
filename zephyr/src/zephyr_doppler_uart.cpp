@@ -14,9 +14,9 @@ ZephyrUartDopplerSensor::ZephyrUartDopplerSensor(const struct device* uart_dev, 
 
 bool ZephyrUartDopplerSensor::init() noexcept
 {
+    ready_ = false;
     parser_.reset();
-    rx_ring_.clear();
-    pending_ = drivers::RadarMeasurement{};
+    pending_ = core::RadarMeasurement{};
     has_pending_ = false;
     seen_byte_ = false;
     alive_ = false;
@@ -24,11 +24,17 @@ bool ZephyrUartDopplerSensor::init() noexcept
     last_byte_ms_ = 0U;
 
     if (uart_dev_ == nullptr || !device_is_ready(uart_dev_)) {
-        ready_ = false;
         return false;
     }
 
-    uart_irq_callback_user_data_set(uart_dev_, &ZephyrUartDopplerSensor::isrEntry, this);
+    uart_irq_rx_disable(uart_dev_);
+    rx_ring_.clear();
+    rx_overflow_.store(false, std::memory_order_relaxed);
+    dropped_bytes_.store(0U, std::memory_order_relaxed);
+
+    if (uart_irq_callback_user_data_set(uart_dev_, &ZephyrUartDopplerSensor::isrEntry, this) != 0) {
+        return false;
+    }
     uart_irq_rx_enable(uart_dev_);
     ready_ = true;
     return true;
@@ -52,8 +58,10 @@ void ZephyrUartDopplerSensor::handleRxIsr(const struct device* dev) noexcept
             break;
         }
         for (int i = 0; i < n; ++i) {
-            // Overflow bytes are dropped cleanly; radar lines repeat continuously.
-            (void)rx_ring_.push(chunk[static_cast<size_t>(i)]);
+            if (!rx_ring_.push(chunk[static_cast<size_t>(i)])) {
+                rx_overflow_.store(true, std::memory_order_release);
+                dropped_bytes_.fetch_add(1U, std::memory_order_relaxed);
+            }
         }
     }
 }
@@ -63,6 +71,10 @@ void ZephyrUartDopplerSensor::pollFast(uint32_t now_ms) noexcept
     if (!ready_) {
         return;
     }
+    if (rx_overflow_.exchange(false, std::memory_order_acq_rel)) {
+        parser_.discardCurrentLine();
+    }
+
     uint8_t byte = 0U;
     while (rx_ring_.pop(byte)) {
         seen_byte_ = true;
@@ -79,9 +91,9 @@ void ZephyrUartDopplerSensor::pollFast(uint32_t now_ms) noexcept
     }
 }
 
-drivers::DopplerTickSample ZephyrUartDopplerSensor::takeSample(uint32_t now_ms) noexcept
+core::DopplerTickSample ZephyrUartDopplerSensor::takeSample(uint32_t now_ms) noexcept
 {
-    drivers::DopplerTickSample out{};
+    core::DopplerTickSample out{};
     alive_ = seen_byte_ && (now_ms - last_byte_ms_) < config::kDopplerUartAliveMs;
     if (!has_pending_) {
         return out;

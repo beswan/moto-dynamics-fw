@@ -21,6 +21,7 @@ public:
 
     [[nodiscard]] bool start() noexcept override;
     void feed() noexcept override;
+    [[nodiscard]] bool isActive() const noexcept override { return channel_ >= 0; }
 
 private:
     const struct device* dev_{nullptr};

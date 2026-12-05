@@ -8,7 +8,7 @@
 #include <span>
 #include <string_view>
 
-namespace mdf::drivers {
+namespace mdf::app {
 
 class Font5x7 {
 public:
@@ -24,4 +24,4 @@ public:
     [[nodiscard]] static int textWidth(std::string_view s, int scale) noexcept;
 };
 
-} // namespace mdf::drivers
+} // namespace mdf::app
