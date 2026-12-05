@@ -1,0 +1,89 @@
+/*
+ * main.cpp - Zephyr RTOS composition root for moto-dynamics-fw (Seeed XIAO RP2350).
+ */
+#include <cstdio>
+
+#include <zephyr/device.h>
+#include <zephyr/devicetree.h>
+#include <zephyr/drivers/gpio.h>
+
+#include "config/app_config.hpp"
+#include "config/board_config.hpp"
+#include "drivers/lsm6ds3.hpp"
+#include "drivers/ssd1306.hpp"
+#include "firmware_runner.hpp"
+#include "zephyr_housekeeping.hpp"
+#include "zephyr_i2c_bus.hpp"
+
+#if defined(MDF_DOPPLER_SOURCE_UART)
+#include "zephyr_doppler_uart.hpp"
+#else
+#include "zephyr_doppler_analog.hpp"
+#endif
+
+namespace {
+
+void printBootBanner(const mdf::drivers::IImuSensor& imu,
+                     const mdf::drivers::IDopplerSensor& doppler,
+                     bool imu_ok, bool oled_ok) noexcept
+{
+    std::printf("\n# %s %s (zephyr c++20)\n", mdf::config::kFirmwareName,
+                mdf::config::kFirmwareVersion);
+    std::printf("# board: %s\n", CONFIG_BOARD);
+    std::printf("# doppler: %s, hz_per_kmh=%.2f, mount=%.0f deg\n", doppler.sourceName(),
+                static_cast<double>(mdf::config::kDopplerHzPerKmh),
+                static_cast<double>(mdf::config::kDopplerMountAngleDeg));
+    std::printf("# imu: %s (addr 0x%02X), oled: %s\n", imu_ok ? "ok" : "NOT FOUND",
+                imu.address(), oled_ok ? "ok" : "NOT FOUND");
+    std::printf("# telemetry: t_ms,speed_kmh,speed_valid,roll_deg,pitch_deg,yaw_dps,g_long,g_lat,snr_db\n");
+}
+
+mdf::zephyr_hal::ZephyrI2cBus g_imu_bus{DEVICE_DT_GET(DT_NODELABEL(i2c0))};
+mdf::zephyr_hal::ZephyrI2cBus g_oled_bus{DEVICE_DT_GET(DT_NODELABEL(i2c1))};
+mdf::zephyr_hal::ZephyrWatchdog g_watchdog{DEVICE_DT_GET(DT_ALIAS(watchdog0))};
+mdf::zephyr_hal::ZephyrGpioLed g_led{GPIO_DT_SPEC_GET(DT_ALIAS(led0), gpios)};
+
+mdf::drivers::Lsm6ds3Imu g_imu{g_imu_bus};
+mdf::drivers::Ssd1306Display g_oled{g_oled_bus, mdf::config::kOledI2cAddr};
+
+#if defined(MDF_DOPPLER_SOURCE_UART)
+mdf::zephyr_drivers::ZephyrUartDopplerSensor g_doppler{
+    DEVICE_DT_GET(DT_NODELABEL(uart0)),
+    mdf::config::kDopplerUartUnitToKmh,
+    mdf::config::kDopplerUartTimeoutMs,
+};
+#else
+mdf::zephyr_drivers::ZephyrAnalogDopplerSensor g_doppler{
+    DEVICE_DT_GET(DT_NODELABEL(adc)),
+    mdf::config::kDopplerAdcChannelId,
+    mdf::drivers::AnalogDopplerConfig{
+        .fs_hz = mdf::config::kDopplerSampleHz,
+        .full_scale_v = mdf::config::kDopplerAdcFullScaleV,
+        .hz_per_kmh = mdf::config::kDopplerHzPerKmh,
+        .mount_angle_deg = mdf::config::kDopplerMountAngleDeg,
+        .band =
+            mdf::core::DopplerBand{
+                .f_min_hz = mdf::config::kDopplerBandFminHz,
+                .f_max_hz = mdf::config::kDopplerBandFmaxHz,
+                .min_snr_db = mdf::config::kDopplerMinSnrDb,
+                .min_amp_v = mdf::config::kDopplerMinAmpV,
+            },
+    },
+};
+#endif
+
+mdf::zephyr_app::FirmwareRunner g_runner{g_imu, g_doppler, g_oled, g_watchdog, g_led};
+
+} // namespace
+
+int main(void)
+{
+    (void)g_led.init();
+    const bool imu_ok = g_imu.init();
+    const bool oled_ok = g_oled.init();
+    (void)g_doppler.init();
+
+    printBootBanner(g_imu, g_doppler, imu_ok, oled_ok);
+    g_runner.start();
+    return 0;
+}

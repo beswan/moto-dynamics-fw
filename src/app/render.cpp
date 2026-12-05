@@ -1,0 +1,210 @@
+#include "app/render.hpp"
+
+#include <array>
+#include <cmath>
+#include <cstdio>
+
+#include "core/filter.hpp"
+#include "drivers/font5x7.hpp"
+
+namespace mdf::app {
+
+namespace {
+
+void drawCenteredBar(FrameBuffer& fb, int x, int y, int w, int h, float value,
+                     float center_tick) noexcept
+{
+    const int cx = x + w / 2;
+    fb.drawRect(x, y, w, h);
+    fb.drawVLine(cx, y, y + h - 1);
+    if (center_tick > 0.0f) {
+        const int off = static_cast<int>(center_tick * static_cast<float>(w / 2));
+        fb.drawVLine(cx + off, y, y + h - 1);
+        fb.drawVLine(cx - off, y, y + h - 1);
+    }
+
+    value = core::clampValue(value, -1.0f, 1.0f);
+    const int half = w / 2 - 1;
+    if (value > 0.0f) {
+        fb.fillRect(cx + 1, y + 1, static_cast<int>(value * static_cast<float>(half)), h - 2);
+    } else if (value < 0.0f) {
+        const int len = static_cast<int>(-value * static_cast<float>(half));
+        fb.fillRect(cx - len, y + 1, len, h - 2);
+    }
+}
+
+void formatSigned(std::span<char> out, float v, int width, int decimals) noexcept
+{
+    std::snprintf(out.data(), out.size(), "%+*.*f", width, decimals, static_cast<double>(v));
+}
+
+} // namespace
+
+void FrameBuffer::clear() noexcept
+{
+    buf_.fill(0U);
+}
+
+void FrameBuffer::setPixel(int x, int y) noexcept
+{
+    if (static_cast<unsigned>(x) < static_cast<unsigned>(kWidth) &&
+        static_cast<unsigned>(y) < static_cast<unsigned>(kHeight)) {
+        const size_t idx =
+            static_cast<size_t>((y >> 3) * kWidth + x);
+        buf_[idx] |= static_cast<uint8_t>(1U << (y & 7));
+    }
+}
+
+void FrameBuffer::drawHLine(int x0, int x1, int y) noexcept
+{
+    for (int x = x0; x <= x1; ++x) {
+        setPixel(x, y);
+    }
+}
+
+void FrameBuffer::drawVLine(int x, int y0, int y1) noexcept
+{
+    for (int y = y0; y <= y1; ++y) {
+        setPixel(x, y);
+    }
+}
+
+void FrameBuffer::drawRect(int x, int y, int w, int h) noexcept
+{
+    if (w <= 0 || h <= 0) {
+        return;
+    }
+    drawHLine(x, x + w - 1, y);
+    drawHLine(x, x + w - 1, y + h - 1);
+    drawVLine(x, y, y + h - 1);
+    drawVLine(x + w - 1, y, y + h - 1);
+}
+
+void FrameBuffer::fillRect(int x, int y, int w, int h) noexcept
+{
+    for (int yy = y; yy < y + h; ++yy) {
+        for (int xx = x; xx < x + w; ++xx) {
+            setPixel(xx, yy);
+        }
+    }
+}
+
+void FrameBuffer::drawText(int x, int y, std::string_view s, int scale) noexcept
+{
+    if (scale <= 0) {
+        return;
+    }
+    for (const char ch : s) {
+        const auto glyph = drivers::Font5x7::glyph(ch);
+        if (!glyph.empty()) {
+            for (int col = 0; col < drivers::Font5x7::kGlyphWidth; ++col) {
+                for (int row = 0; row < drivers::Font5x7::kGlyphHeight; ++row) {
+                    if ((glyph[static_cast<size_t>(col)] & (1U << row)) != 0U) {
+                        for (int dy = 0; dy < scale; ++dy) {
+                            for (int dx = 0; dx < scale; ++dx) {
+                                setPixel(x + col * scale + dx, y + row * scale + dy);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        x += (drivers::Font5x7::kGlyphWidth + 1) * scale;
+    }
+}
+
+void DashboardRenderer::render(FrameBuffer& fb, const RenderStatus& st, const DynamicsOutput& dyn,
+                               const SpeedSnapshot& spd) noexcept
+{
+    fb.clear();
+
+    // Status line
+    fb.drawText(0, 0, st.radar_ok ? "RADAR OK" : "RADAR --", 1);
+    fb.drawText(66, 0, st.imu_ok ? "IMU OK" : "IMU --", 1);
+    if (st.heartbeat) {
+        fb.fillRect(122, 1, 5, 5);
+    }
+
+    // Large right-aligned 3-digit speed readout
+    std::array<char, 48> buf{};
+    if (spd.valid) {
+        const unsigned v = static_cast<unsigned>(spd.speed_kmh + 0.5f);
+        std::snprintf(buf.data(), buf.size(), "%3u", (v > 999U) ? 999U : v);
+    } else {
+        std::snprintf(buf.data(), buf.size(), "--");
+    }
+    const int sx = 3 * 24 - drivers::Font5x7::textWidth(buf.data(), 4);
+    fb.drawText(sx, 10, buf.data(), 4);
+    fb.drawText(2, 41, "KM/H", 1);
+
+    // Lean angle
+    fb.drawText(74, 10, "LEAN", 1);
+    if (dyn.valid) {
+        std::array<char, 16> deg_buf{};
+        formatSigned(deg_buf, dyn.roll_deg, 3, 0);
+        std::snprintf(buf.data(), buf.size(), "%s\x01", deg_buf.data());
+    } else {
+        std::snprintf(buf.data(), buf.size(), "--");
+    }
+    fb.drawText(74, 20, buf.data(), 2);
+
+    // Lean bar: +-60 deg full scale with peak marker
+    {
+        constexpr int bx = 74;
+        constexpr int bw = 54;
+        constexpr int by = 35;
+        constexpr int bh = 5;
+        fb.drawRect(bx, by, bw, bh);
+        fb.drawVLine(bx + bw / 2, by, by + bh - 1);
+        const float v = core::clampValue(dyn.valid ? (dyn.roll_deg / 60.0f) : 0.0f, -1.0f, 1.0f);
+        constexpr int half = bw / 2 - 1;
+        if (v > 0.0f) {
+            fb.fillRect(bx + bw / 2 + 1, by + 1,
+                        static_cast<int>(v * static_cast<float>(half)), bh - 2);
+        } else if (v < 0.0f) {
+            const int len = static_cast<int>(-v * static_cast<float>(half));
+            fb.fillRect(bx + bw / 2 - len, by + 1, len, bh - 2);
+        }
+        if (dyn.valid && std::fabs(dyn.roll_peak_deg) > 1.0f) {
+            const int px =
+                bx + bw / 2 + static_cast<int>((dyn.roll_peak_deg / 60.0f) * static_cast<float>(half));
+            fb.drawVLine(px, by, by + bh - 1);
+        }
+    }
+
+    // Pitch / yaw-rate readout
+    if (dyn.valid) {
+        std::array<char, 16> p{};
+        std::array<char, 16> yw{};
+        formatSigned(p, core::clampValue(dyn.pitch_deg, -99.0f, 99.0f), 3, 0);
+        formatSigned(yw, core::clampValue(dyn.yaw_rate_dps, -99.0f, 99.0f), 3, 0);
+        std::snprintf(buf.data(), buf.size(), "P%.3s Y%.3s", p.data(), yw.data());
+    } else {
+        std::snprintf(buf.data(), buf.size(), "P--- Y---");
+    }
+    fb.drawText(74, 41, buf.data(), 1);
+
+    // Combined acceleration (gravity + linear): magnitude and tilt direction
+    if (dyn.valid) {
+        std::array<char, 12> gbuf{};
+        std::array<char, 12> dir{};
+        std::array<char, 12> cbuf{};
+        std::snprintf(gbuf.data(), gbuf.size(), "%.2f",
+                      static_cast<double>(core::clampValue(dyn.g_mag, 0.0f, 9.99f)));
+        formatSigned(dir, core::clampValue(dyn.g_dir_deg, -99.0f, 99.0f), 2, 0);
+        formatSigned(cbuf, core::clampValue(dyn.g_lat, -9.99f, 9.99f), 4, 2);
+        std::snprintf(buf.data(), buf.size(), "G %s %s\x01 C %s", gbuf.data(), dir.data(),
+                      cbuf.data());
+    } else {
+        std::snprintf(buf.data(), buf.size(), "G --.- --\x01 C --.-");
+    }
+    fb.drawText(0, 44, buf.data(), 1);
+
+    // Longitudinal (L) and lateral cornering (C) g bars
+    fb.drawText(0, 52, "L", 1);
+    drawCenteredBar(fb, 8, 52, 120, 5, dyn.valid ? (dyn.g_long / 1.5f) : 0.0f, 0.0f);
+    fb.drawText(0, 59, "C", 1);
+    drawCenteredBar(fb, 8, 59, 120, 5, dyn.valid ? (dyn.g_lat / 1.5f) : 0.0f, 0.0f);
+}
+
+} // namespace mdf::app
