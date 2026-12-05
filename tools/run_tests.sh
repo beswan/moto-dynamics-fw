@@ -1,23 +1,26 @@
 #!/bin/sh
-# Builds and runs the host unit tests. Uses $CC if set, otherwise cc/gcc/clang.
+# Builds and runs the C++20 host unit tests. Uses $CXX if set, otherwise c++/g++/clang++.
 set -eu
 cd "$(dirname "$0")/.."
-CC="${CC:-}"
-if [ -z "$CC" ]; then
-    for c in cc gcc clang; do
-        if command -v "$c" >/dev/null 2>&1; then CC="$c"; break; fi
+CXX="${CXX:-}"
+if [ -z "$CXX" ]; then
+    for c in c++ g++ clang++; do
+        if command -v "$c" >/dev/null 2>&1; then CXX="$c"; break; fi
     done
 fi
-if [ -z "$CC" ]; then
-    echo "No C compiler found. Set CC=/path/to/compiler (e.g. a 'zig cc' wrapper)." >&2
+if [ -z "$CXX" ]; then
+    echo "No C++ compiler found. Set CXX=/path/to/compiler." >&2
     exit 2
 fi
-OUT="${TMPDIR:-/tmp}/mdf_tests"
-mkdir -p "$OUT"
+OUT="$(mktemp -d "${TMPDIR:-/tmp}/mdf_tests.XXXXXX")"
+trap 'rm -rf "$OUT"' EXIT
 # shellcheck disable=SC2086
-"$CC" -std=c99 -Wall -Wextra -O1 -g -I src -I config -o "$OUT/test_main" \
-    tests/test_main.c \
-    src/core/dsp.c src/core/filter.c \
-    src/app/dynamics.c src/app/radar_parser.c src/app/render.c src/app/speed_tracker.c \
-    src/drivers/font5x7.c -lm
+"$CXX" -std=c++20 -Wall -Wextra -Werror -Wpedantic -Wconversion -Wshadow -O2 -g \
+    -I . -I src -o "$OUT/test_main" \
+    tests/test_main.cpp \
+    src/core/dsp.cpp src/core/filter.cpp \
+    src/app/control_coordinator.cpp src/app/dynamics.cpp src/app/fault_supervisor.cpp \
+    src/app/font5x7.cpp src/app/imu_decimator.cpp \
+    src/app/render.cpp src/app/speed_tracker.cpp src/app/telemetry.cpp \
+    src/drivers/lsm6ds3.cpp src/drivers/radar_parser.cpp src/drivers/ssd1306.cpp -lm
 "$OUT/test_main"

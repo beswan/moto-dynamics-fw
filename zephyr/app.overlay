@@ -1,9 +1,8 @@
 /*
  * Devicetree overlay for moto-dynamics-fw on the Seeed XIAO RP2350.
  *
- * The board definition already enables and pins exactly the peripherals
- * this firmware uses:
- *   i2c0 (P16/P17 = D14/D13)  -> LSM6DS3TR-C IMU
+ * The board definition already enables and pins the peripherals used:
+ *   i2c0 (P16/P17 = D14/D13, bottom pads) -> external LSM6DS3TR-C / LSM6DS3 IMU
  *   i2c1 (P6/P7  = D4/D5)     -> SSD1306 OLED
  *   uart0 (P0/P1 = D6/D7)     -> digital Doppler radar module
  *   uart1 (P20/P21, back pads)-> debug console
@@ -15,12 +14,20 @@
  * firmware.
  */
 
+#include <zephyr/dt-bindings/gpio/gpio.h>
 #include <zephyr/dt-bindings/i2c/i2c.h>
 
 / {
 	chosen {
 		zephyr,console = &uart1;
 		zephyr,shell-uart = &uart1;
+	};
+
+	zephyr,user {
+		imu-sda-gpios = <&gpio0 16 GPIO_ACTIVE_HIGH>;
+		imu-scl-gpios = <&gpio0 17 GPIO_ACTIVE_HIGH>;
+		oled-sda-gpios = <&gpio0 6 GPIO_ACTIVE_HIGH>;
+		oled-scl-gpios = <&gpio0 7 GPIO_ACTIVE_HIGH>;
 	};
 };
 
