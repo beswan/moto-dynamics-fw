@@ -9,35 +9,57 @@ namespace mdf::drivers {
 
 namespace {
 
-enum Reg : uint8_t {
-    kRegFifoCtrl1 = 0x06U,
-    kRegFifoCtrl2 = 0x07U,
-    kRegFifoCtrl3 = 0x08U,
-    kRegFifoCtrl4 = 0x09U,
-    kRegFifoCtrl5 = 0x0AU,
-    kRegWhoAmI = 0x0FU,
-    kRegCtrl1Xl = 0x10U,
-    kRegCtrl2G = 0x11U,
-    kRegCtrl3C = 0x12U,
-    kRegCtrl4C = 0x13U,
-    kRegCtrl6C = 0x15U,
-    kRegFifoStatus1 = 0x3AU,
-    kRegFifoData = 0x3EU,
+enum class Reg : uint8_t {
+    kFifoCtrl1 = 0x06U,
+    kFifoCtrl2 = 0x07U,
+    kFifoCtrl3 = 0x08U,
+    kFifoCtrl4 = 0x09U,
+    kFifoCtrl5 = 0x0AU,
+    kWhoAmI = 0x0FU,
+    kCtrl1Xl = 0x10U,
+    kCtrl2G = 0x11U,
+    kCtrl3C = 0x12U,
+    kCtrl4C = 0x13U,
+    kCtrl6C = 0x15U,
+    kFifoStatus1 = 0x3AU,
+    kFifoData = 0x3EU,
 };
 
-inline constexpr uint8_t kWhoAmIValue = 0x69U;
-inline constexpr uint8_t kCtrl1XlVal = 0x7BU;   // ODR 833 Hz, FS +/-4 g, LPF1 50 Hz
-inline constexpr uint8_t kCtrl2GVal = 0x78U;    // ODR 833 Hz, FS +/-500 dps
-inline constexpr uint8_t kCtrl3CVal = 0x44U;    // IF_INC, BDU
-inline constexpr uint8_t kCtrl4CVal = 0x01U;    // STOP_ON_FTH
-inline constexpr uint8_t kFifoCtrl5Val = 0x06U; // continuous mode
-inline constexpr uint16_t kFifoDepthWords = 1536U;
+[[nodiscard]] constexpr uint8_t regAddr(Reg r) noexcept
+{
+    return static_cast<uint8_t>(r);
+}
+
+// Register field encodings verified against ST LSM6DS3TR-C / LSM6DSL & LSM6DS3 datasheets:
+// - CTRL1_XL: ODR_XL=0111 (833 Hz), FS_XL=10 (+/-4 g, 0.122 mg/LSB). Bit 0 is reserved (0) on TR-C.
+inline constexpr uint8_t kCtrl1XlPlain = 0x7BU;
+inline constexpr uint8_t kCtrl1XlTrC = 0x7AU;
+// - CTRL2_G: ODR_G=0111 (833 Hz), FS_G=01 (+/-500 dps, 17.5 mdps/LSB).
+inline constexpr uint8_t kCtrl2G500Dps = 0x74U;
+// - CTRL3_C: BDU (bit 6) | IF_INC (bit 2).
+inline constexpr uint8_t kCtrl3CVal = 0x44U;
+// - FIFO_CTRL3: DEC_FIFO_GYRO=001 (no decimation), DEC_FIFO_XL=001 (no decimation).
+inline constexpr uint8_t kFifoCtrl3NoDecim = 0x09U;
+// - FIFO_CTRL5: ODR_FIFO=0111 (833 Hz, bits [6:3]) | FIFO_MODE=110 (continuous, bits [2:0]).
+inline constexpr uint8_t kFifoCtrl5Bypass = 0x00U;
+inline constexpr uint8_t kFifoCtrl5Continuous833Hz = 0x3EU;
+// Watermark = 768 words (128 patterns, divisible by 6, safely inside TR-C's 2048-word FIFO).
+inline constexpr uint16_t kFifoWatermarkWords = 768U;
+
 inline constexpr size_t kChunkPatterns = 8U;
+inline constexpr size_t kMaxDrainPatterns = 32U;
 inline constexpr size_t kBytesPerPattern = 12U;
+inline constexpr uint32_t kMaxConsecutiveReadErrors = 5U;
+
+[[nodiscard]] constexpr bool isSupportedWhoAmI(uint8_t who) noexcept
+{
+    return who == Lsm6ds3Imu::kWhoAmITrC || who == Lsm6ds3Imu::kWhoAmIPlain;
+}
 
 [[nodiscard]] int16_t decodeLe16(uint8_t lo, uint8_t hi) noexcept
 {
-    return static_cast<int16_t>(static_cast<uint16_t>(lo) | (static_cast<uint16_t>(hi) << 8U));
+    return static_cast<int16_t>(static_cast<uint16_t>(lo) |
+                                (static_cast<uint16_t>(hi) << 8U));
 }
 
 } // namespace
@@ -54,19 +76,40 @@ bool Lsm6ds3Imu::writeByte(uint8_t reg, uint8_t val) noexcept
     return bus_.writeReg(addr_, reg, std::span<const uint8_t>(&val, 1U));
 }
 
+bool Lsm6ds3Imu::resyncFifo() noexcept
+{
+    return writeByte(regAddr(Reg::kFifoCtrl5), kFifoCtrl5Bypass) &&
+           writeByte(regAddr(Reg::kFifoCtrl5), kFifoCtrl5Continuous833Hz);
+}
+
+bool Lsm6ds3Imu::verifyRegisters(uint8_t expected_ctrl1_xl) noexcept
+{
+    uint8_t ctrl1 = 0U;
+    uint8_t ctrl2 = 0U;
+    uint8_t fifo3 = 0U;
+    uint8_t fifo5 = 0U;
+    return readByte(regAddr(Reg::kCtrl1Xl), ctrl1) && ctrl1 == expected_ctrl1_xl &&
+           readByte(regAddr(Reg::kCtrl2G), ctrl2) && ctrl2 == kCtrl2G500Dps &&
+           readByte(regAddr(Reg::kFifoCtrl3), fifo3) && fifo3 == kFifoCtrl3NoDecim &&
+           readByte(regAddr(Reg::kFifoCtrl5), fifo5) && fifo5 == kFifoCtrl5Continuous833Hz;
+}
+
 bool Lsm6ds3Imu::init() noexcept
 {
     addr_ = 0U;
+    who_am_i_ = 0U;
     ok_ = false;
     n_samples_ = 0U;
     n_errors_ = 0U;
     n_overrun_ = 0U;
+    consecutive_read_errors_ = 0U;
 
     for (const uint8_t candidate : config::kImuCandidateAddrs) {
         if (bus_.probe(candidate)) {
             addr_ = candidate;
             uint8_t who = 0U;
-            if (readByte(kRegWhoAmI, who) && who == kWhoAmIValue) {
+            if (readByte(regAddr(Reg::kWhoAmI), who) && isSupportedWhoAmI(who)) {
+                who_am_i_ = who;
                 ok_ = true;
                 break;
             }
@@ -77,66 +120,103 @@ bool Lsm6ds3Imu::init() noexcept
         return false;
     }
 
-    // Soft reset and wait for completion.
-    if (!writeByte(kRegCtrl3C, 0x01U)) {
+    // Soft reset and strictly verify completion.
+    if (!writeByte(regAddr(Reg::kCtrl3C), 0x01U)) {
         ok_ = false;
         return false;
     }
     uint8_t ctrl3 = 0U;
     int tries = 0;
     do {
-        if (!readByte(kRegCtrl3C, ctrl3)) {
+        if (!readByte(regAddr(Reg::kCtrl3C), ctrl3)) {
             ok_ = false;
             return false;
         }
     } while ((ctrl3 & 0x01U) != 0U && ++tries < 20);
+    if ((ctrl3 & 0x01U) != 0U) {
+        ok_ = false;
+        return false;
+    }
+
+    const bool is_trc = (who_am_i_ == kWhoAmITrC);
+    const uint8_t ctrl1_xl = is_trc ? kCtrl1XlTrC : kCtrl1XlPlain;
+    const uint8_t fifo_ctrl2_hi =
+        static_cast<uint8_t>((kFifoWatermarkWords >> 8U) & (is_trc ? 0x07U : 0x0FU));
+    // On LSM6DS3TR-C/LSM6DSL STOP_ON_FTH lives in FIFO_CTRL4[7]; on plain LSM6DS3 it is CTRL4_C[0].
+    const uint8_t fifo_ctrl4 = is_trc ? 0x80U : 0x00U;
+    const uint8_t ctrl4_c = is_trc ? 0x00U : 0x01U;
 
     bool ok = true;
-    ok = ok && writeByte(kRegCtrl3C, kCtrl3CVal);
-    ok = ok && writeByte(kRegFifoCtrl1, static_cast<uint8_t>(kFifoDepthWords & 0xFFU));
-    ok = ok && writeByte(kRegFifoCtrl2, static_cast<uint8_t>((kFifoDepthWords >> 8U) & 0x0FU));
-    ok = ok && writeByte(kRegFifoCtrl3, 0x00U); // no decimation
-    ok = ok && writeByte(kRegFifoCtrl4, 0x00U);
-    ok = ok && writeByte(kRegCtrl6C, 0x00U);    // high-performance mode
-    ok = ok && writeByte(kRegCtrl4C, kCtrl4CVal);
-    ok = ok && writeByte(kRegCtrl1Xl, kCtrl1XlVal);
-    ok = ok && writeByte(kRegCtrl2G, kCtrl2GVal);
-    ok = ok && writeByte(kRegFifoCtrl5, kFifoCtrl5Val);
+    ok = ok && writeByte(regAddr(Reg::kFifoCtrl5), kFifoCtrl5Bypass);
+    ok = ok && writeByte(regAddr(Reg::kCtrl3C), kCtrl3CVal);
+    ok = ok && writeByte(regAddr(Reg::kFifoCtrl1), static_cast<uint8_t>(kFifoWatermarkWords & 0xFFU));
+    ok = ok && writeByte(regAddr(Reg::kFifoCtrl2), fifo_ctrl2_hi);
+    ok = ok && writeByte(regAddr(Reg::kFifoCtrl3), kFifoCtrl3NoDecim);
+    ok = ok && writeByte(regAddr(Reg::kFifoCtrl4), fifo_ctrl4);
+    ok = ok && writeByte(regAddr(Reg::kCtrl6C), 0x00U); // high-performance accel mode
+    ok = ok && writeByte(regAddr(Reg::kCtrl4C), ctrl4_c);
+    ok = ok && writeByte(regAddr(Reg::kCtrl1Xl), ctrl1_xl);
+    ok = ok && writeByte(regAddr(Reg::kCtrl2G), kCtrl2G500Dps);
+    ok = ok && writeByte(regAddr(Reg::kFifoCtrl5), kFifoCtrl5Continuous833Hz);
+    ok = ok && verifyRegisters(ctrl1_xl);
     ok_ = ok;
     return ok_;
 }
 
-std::optional<size_t> Lsm6ds3Imu::readBatch(std::span<ImuRawSample> out) noexcept
+std::optional<size_t> Lsm6ds3Imu::readBatch(std::span<core::ImuRawSample> out) noexcept
 {
-    if (!ok_ || out.empty()) {
+    if (!isHealthy() || out.empty()) {
         return size_t{0};
     }
 
     std::array<uint8_t, 2> st{};
-    if (!bus_.readReg(addr_, kRegFifoStatus1, st)) {
+    if (!bus_.readReg(addr_, regAddr(Reg::kFifoStatus1), st)) {
         ++n_errors_;
+        if (++consecutive_read_errors_ >= kMaxConsecutiveReadErrors) {
+            ok_ = false;
+        }
         return std::nullopt;
     }
 
+    const uint16_t hi_mask = (who_am_i_ == kWhoAmITrC) ? 0x07U : 0x0FU;
     const uint16_t words =
-        static_cast<uint16_t>(st[0] | (static_cast<uint16_t>(st[1] & 0x0FU) << 8U));
+        static_cast<uint16_t>(st[0] | (static_cast<uint16_t>(st[1] & hi_mask) << 8U));
     if (words == 0U) {
+        consecutive_read_errors_ = 0U;
         return size_t{0};
     }
 
-    // Each FIFO pattern is 6 words: gyro XYZ then accel XYZ.
-    size_t patterns = static_cast<size_t>(words) / 6U;
+    // Partial/unaligned word count or excessive backlog: flush FIFO to restore 6-word alignment
+    // immediately without blocking the 1 kHz control thread.
+    const size_t patterns = static_cast<size_t>(words) / 6U;
+    if ((words % 6U) != 0U || patterns > kMaxDrainPatterns) {
+        ++n_overrun_;
+        if (!resyncFifo()) {
+            ++n_errors_;
+            if (++consecutive_read_errors_ >= kMaxConsecutiveReadErrors) {
+                ok_ = false;
+            }
+            return std::nullopt;
+        }
+        consecutive_read_errors_ = 0U;
+        return size_t{0};
+    }
+
+    const size_t target = std::min(patterns, out.size());
     std::array<uint8_t, kChunkPatterns * kBytesPerPattern> buf{};
 
     if (patterns > out.size()) {
         ++n_overrun_;
         size_t skip = patterns - out.size();
-        patterns = out.size();
         while (skip > 0U) {
             const size_t chunk = std::min(skip, kChunkPatterns);
-            if (!bus_.readReg(addr_, kRegFifoData,
-                              std::span<uint8_t>(buf.data(), chunk * kBytesPerPattern))) {
+            if (!bus_.readBurstNoRetry(addr_, regAddr(Reg::kFifoData),
+                                       std::span<uint8_t>(buf.data(), chunk * kBytesPerPattern))) {
                 ++n_errors_;
+                if (++consecutive_read_errors_ >= kMaxConsecutiveReadErrors) {
+                    ok_ = false;
+                }
+                (void)resyncFifo();
                 return std::nullopt;
             }
             skip -= chunk;
@@ -144,11 +224,15 @@ std::optional<size_t> Lsm6ds3Imu::readBatch(std::span<ImuRawSample> out) noexcep
     }
 
     size_t n = 0U;
-    while (n < patterns) {
-        const size_t chunk = std::min(patterns - n, kChunkPatterns);
-        if (!bus_.readReg(addr_, kRegFifoData,
-                          std::span<uint8_t>(buf.data(), chunk * kBytesPerPattern))) {
+    while (n < target) {
+        const size_t chunk = std::min(target - n, kChunkPatterns);
+        if (!bus_.readBurstNoRetry(addr_, regAddr(Reg::kFifoData),
+                                   std::span<uint8_t>(buf.data(), chunk * kBytesPerPattern))) {
             ++n_errors_;
+            if (++consecutive_read_errors_ >= kMaxConsecutiveReadErrors) {
+                ok_ = false;
+            }
+            (void)resyncFifo();
             return (n > 0U) ? std::optional<size_t>(n) : std::nullopt;
         }
         for (size_t k = 0U; k < chunk; ++k, ++n) {
@@ -160,6 +244,7 @@ std::optional<size_t> Lsm6ds3Imu::readBatch(std::span<ImuRawSample> out) noexcep
         }
     }
 
+    consecutive_read_errors_ = 0U;
     n_samples_ += static_cast<uint32_t>(n);
     return n;
 }

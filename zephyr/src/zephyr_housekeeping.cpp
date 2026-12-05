@@ -13,6 +13,9 @@ ZephyrWatchdog::ZephyrWatchdog(const struct device* dev, uint32_t timeout_ms,
 
 bool ZephyrWatchdog::start() noexcept
 {
+    if (channel_ >= 0) {
+        return true;
+    }
     if (dev_ == nullptr || !device_is_ready(dev_)) {
         printk("watchdog: not ready, running without it\n");
         return false;
@@ -24,22 +27,28 @@ bool ZephyrWatchdog::start() noexcept
     cfg.callback = nullptr;
     cfg.flags = WDT_FLAG_RESET_SOC;
 
-    channel_ = wdt_install_timeout(dev_, &cfg);
-    if (channel_ < 0) {
-        // The RP2350 WDT rounds the timeout; retry with maximum supported window.
+    int ch = wdt_install_timeout(dev_, &cfg);
+    if (ch < 0) {
+        // RP2350 WDT rounds requested periods; fall back to maximum supported window.
         cfg.window.max = fallback_max_ms_;
-        channel_ = wdt_install_timeout(dev_, &cfg);
+        ch = wdt_install_timeout(dev_, &cfg);
     }
-    if (channel_ >= 0 && wdt_setup(dev_, 0) != 0) {
-        channel_ = -1;
+    if (ch < 0) {
+        printk("watchdog: timeout install failed\n");
+        return false;
     }
-    return channel_ >= 0;
+    if (wdt_setup(dev_, 0) != 0) {
+        printk("watchdog: setup failed\n");
+        return false;
+    }
+    channel_ = ch;
+    return true;
 }
 
 void ZephyrWatchdog::feed() noexcept
 {
     if (channel_ >= 0 && dev_ != nullptr) {
-        wdt_feed(dev_, channel_);
+        (void)wdt_feed(dev_, channel_);
     }
 }
 

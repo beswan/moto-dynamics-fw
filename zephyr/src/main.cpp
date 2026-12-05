@@ -21,20 +21,34 @@
 #include "zephyr_doppler_analog.hpp"
 #endif
 
+static_assert(mdf::config::kImuOdrHz == mdf::drivers::Lsm6ds3Imu::kOdrHz,
+              "Board IMU ODR constant must match driver configuration");
+
 namespace {
 
 void printBootBanner(const mdf::drivers::IImuSensor& imu,
                      const mdf::drivers::IDopplerSensor& doppler,
+                     const mdf::hal::IWatchdog& watchdog,
                      bool imu_ok, bool oled_ok) noexcept
 {
     std::printf("\n# %s %s (zephyr c++20)\n", mdf::config::kFirmwareName,
                 mdf::config::kFirmwareVersion);
-    std::printf("# board: %s\n", CONFIG_BOARD);
-    std::printf("# doppler: %s, hz_per_kmh=%.2f, mount=%.0f deg\n", doppler.sourceName(),
+    std::printf("# board: %s, watchdog: %s\n", CONFIG_BOARD,
+                watchdog.isActive() ? "active" : "disabled");
+#if defined(MDF_DOPPLER_SOURCE_UART)
+    std::printf("# doppler: %s, baud=%lu, timeout=%lu ms\n", doppler.sourceName(),
+                static_cast<unsigned long>(mdf::config::kDopplerUartBaud),
+                static_cast<unsigned long>(mdf::config::kDopplerUartTimeoutMs));
+#else
+    std::printf("# doppler: %s, fs=%.0f Hz, hz_per_kmh=%.2f, mount=%.0f deg\n",
+                doppler.sourceName(),
+                static_cast<double>(mdf::config::kDopplerSampleHz),
                 static_cast<double>(mdf::config::kDopplerHzPerKmh),
                 static_cast<double>(mdf::config::kDopplerMountAngleDeg));
-    std::printf("# imu: %s (addr 0x%02X), oled: %s\n", imu_ok ? "ok" : "NOT FOUND",
-                imu.address(), oled_ok ? "ok" : "NOT FOUND");
+#endif
+    std::printf("# imu: %s (addr 0x%02X, who 0x%02X), oled: %s\n",
+                imu_ok ? "ok" : "NOT FOUND", imu.address(), imu.whoAmI(),
+                oled_ok ? "ok" : "NOT FOUND");
     std::printf("# telemetry: t_ms,speed_kmh,speed_valid,roll_deg,pitch_deg,yaw_dps,g_long,g_lat,snr_db\n");
 }
 
@@ -61,6 +75,8 @@ mdf::zephyr_drivers::ZephyrAnalogDopplerSensor g_doppler{
         .full_scale_v = mdf::config::kDopplerAdcFullScaleV,
         .hz_per_kmh = mdf::config::kDopplerHzPerKmh,
         .mount_angle_deg = mdf::config::kDopplerMountAngleDeg,
+        .alive_rms_threshold_v = 0.003f,
+        .max_fs_deviation_ratio = 0.15f,
         .band =
             mdf::core::DopplerBand{
                 .f_min_hz = mdf::config::kDopplerBandFminHz,
@@ -72,18 +88,42 @@ mdf::zephyr_drivers::ZephyrAnalogDopplerSensor g_doppler{
 };
 #endif
 
-mdf::zephyr_app::FirmwareRunner g_runner{g_imu, g_doppler, g_oled, g_watchdog, g_led};
+mdf::app::ControlConfig makeControlConfig() noexcept
+{
+    mdf::app::ControlConfig cfg{};
+    cfg.control_div = mdf::config::kControlDiv;
+    cfg.update_period_ms = mdf::config::kUpdatePeriodMs;
+    cfg.health_period_ms = mdf::config::kHealthPeriodMs;
+    cfg.display_alive_timeout_ms = mdf::config::kDisplayAliveTimeoutMs;
+    cfg.imu_max_errors = mdf::config::kImuMaxErrorsBeforeReinit;
+    cfg.radar_fault_ms = mdf::config::kRadarFaultMs;
+    cfg.imu_axis_map = mdf::config::kImuAxisMap;
+    cfg.dynamics_cfg.control_hz = static_cast<float>(mdf::config::kControlHz);
+    return cfg;
+}
+
+mdf::zephyr_app::FirmwareRunner g_runner{
+    g_imu, g_doppler, g_oled, g_watchdog, g_led, makeControlConfig()};
 
 } // namespace
 
 int main(void)
 {
+    // Arm hardware watchdog early so a wedged I2C/sensor bus during boot recovers cleanly.
+    (void)g_watchdog.start();
     (void)g_led.init();
-    const bool imu_ok = g_imu.init();
-    const bool oled_ok = g_oled.init();
-    (void)g_doppler.init();
+    g_watchdog.feed();
 
-    printBootBanner(g_imu, g_doppler, imu_ok, oled_ok);
+    const bool imu_ok = g_imu.init();
+    g_watchdog.feed();
+
+    const bool oled_ok = g_oled.init();
+    g_watchdog.feed();
+
+    (void)g_doppler.init();
+    g_watchdog.feed();
+
+    printBootBanner(g_imu, g_doppler, g_watchdog, imu_ok, oled_ok);
     g_runner.start();
     return 0;
 }

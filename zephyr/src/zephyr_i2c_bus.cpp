@@ -36,19 +36,37 @@ bool ZephyrI2cBus::transferOnce(uint8_t addr, std::span<const uint8_t> w,
     return rc == 0;
 }
 
-bool ZephyrI2cBus::attempt(uint8_t addr, std::span<const uint8_t> w,
-                           std::span<uint8_t> r) noexcept
+void ZephyrI2cBus::recordResult(bool ok) noexcept
+{
+    if (!ok) {
+        ++n_errors_;
+        ++consecutive_fail_;
+    } else {
+        consecutive_fail_ = 0U;
+    }
+
+    if (consecutive_fail_ > kMaxConsecutiveFailures) {
+        broken_ = true;
+    } else if (consecutive_fail_ == 0U) {
+        broken_ = false;
+    }
+}
+
+bool ZephyrI2cBus::attempt(uint8_t addr, std::span<const uint8_t> w, std::span<uint8_t> r,
+                           bool allow_retry) noexcept
 {
     bool ok = transferOnce(addr, w, r);
     if (!ok) {
         ++n_errors_;
         ++consecutive_fail_;
         recover();
-        ok = transferOnce(addr, w, r);
-        if (!ok) {
-            ++consecutive_fail_;
-        } else {
-            consecutive_fail_ = 0U;
+        if (allow_retry) {
+            ok = transferOnce(addr, w, r);
+            if (!ok) {
+                ++consecutive_fail_;
+            } else {
+                consecutive_fail_ = 0U;
+            }
         }
     } else {
         consecutive_fail_ = 0U;
@@ -72,22 +90,28 @@ bool ZephyrI2cBus::writeReg(uint8_t addr, uint8_t reg, std::span<const uint8_t> 
     if (!data.empty()) {
         std::memcpy(buf.data() + 1U, data.data(), data.size());
     }
-    return attempt(addr, std::span<const uint8_t>(buf.data(), data.size() + 1U), {});
+    return attempt(addr, std::span<const uint8_t>(buf.data(), data.size() + 1U), {}, true);
 }
 
 bool ZephyrI2cBus::readReg(uint8_t addr, uint8_t reg, std::span<uint8_t> out) noexcept
 {
-    return attempt(addr, std::span<const uint8_t>(&reg, 1U), out);
+    return attempt(addr, std::span<const uint8_t>(&reg, 1U), out, true);
+}
+
+bool ZephyrI2cBus::readBurstNoRetry(uint8_t addr, uint8_t reg, std::span<uint8_t> out) noexcept
+{
+    return attempt(addr, std::span<const uint8_t>(&reg, 1U), out, false);
 }
 
 bool ZephyrI2cBus::writeRaw(uint8_t addr, std::span<const uint8_t> data) noexcept
 {
-    return attempt(addr, data, {});
+    return attempt(addr, data, {}, true);
 }
 
 bool ZephyrI2cBus::probe(uint8_t addr) noexcept
 {
     if (dev_ == nullptr || !device_is_ready(dev_)) {
+        recordResult(false);
         return false;
     }
     const uint8_t probe_byte = 0U;
@@ -95,6 +119,7 @@ bool ZephyrI2cBus::probe(uint8_t addr) noexcept
         recover();
         return false;
     }
+    recordResult(true);
     return true;
 }
 

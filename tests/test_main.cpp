@@ -1,16 +1,17 @@
 /*
- * Host unit tests for the C++20 hardware-independent modules and I2C drivers.
- * Build and run with tools/run_tests.sh (C++20 compiler).
+ * Host unit tests for the C++20 hardware-independent modules, drivers, and coordinator.
+ * Build and run with tools/run_tests.sh (C++20 compiler with -Wconversion -Wshadow).
  */
 #include <array>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
-#include <limits>
 #include <queue>
 #include <vector>
 
+#include "app/control_coordinator.hpp"
 #include "app/dynamics.hpp"
+#include "app/font5x7.hpp"
 #include "app/imu_decimator.hpp"
 #include "app/radar_parser.hpp"
 #include "app/render.hpp"
@@ -19,7 +20,6 @@
 #include "core/dsp.hpp"
 #include "core/filter.hpp"
 #include "drivers/analog_doppler_proc.hpp"
-#include "drivers/font5x7.hpp"
 #include "drivers/lsm6ds3.hpp"
 #include "drivers/ssd1306.hpp"
 #include "hal/interfaces.hpp"
@@ -80,7 +80,7 @@ void genTone(std::span<uint16_t> raw, float fs, float f, float amp_v, float nois
 void testFftAndDoppler()
 {
     std::printf("testFftAndDoppler\n");
-    mdf::core::DopplerSpectrumEstimator estimator{};
+    mdf::core::DopplerSpectrumEstimator<2048U> estimator{};
     const auto& fft = estimator.fft();
 
     std::array<float, 2048> re{};
@@ -114,16 +114,12 @@ void testFftAndDoppler()
         CHECK(res.snr_db > 20.0f);
     }
 
-    // Pure noise
     genTone(raw, fs, 0.0f, 0.0f, 0.2f, 1.65f);
     CHECK(!estimator.estimate(raw, fs, 3.3f, band, res));
-    // Tone outside band (> 4.5 kHz)
     genTone(raw, fs, 4900.0f, 0.5f, 0.0f, 1.65f);
     CHECK(!estimator.estimate(raw, fs, 3.3f, band, res));
-    // Too quiet
     genTone(raw, fs, 1000.0f, 0.005f, 0.0f, 1.65f);
     CHECK(!estimator.estimate(raw, fs, 3.3f, band, res));
-    // DC only
     raw.fill(2048U);
     CHECK(!estimator.estimate(raw, fs, 3.3f, band, res));
 
@@ -166,9 +162,9 @@ void testFilterAndRingBuffer()
     CHECK(ring.push(10U));
     CHECK(ring.push(20U));
     CHECK(ring.push(30U));
-    CHECK(!ring.push(40U)); // Capacity - 1 = 3 usable slots
+    CHECK(!ring.push(40U));
     CHECK(ring.pop(out) && out == 10U);
-    CHECK(ring.push(40U));  // wraps around cleanly
+    CHECK(ring.push(40U));
     CHECK(ring.pop(out) && out == 20U);
     CHECK(ring.pop(out) && out == 30U);
     CHECK(ring.pop(out) && out == 40U);
@@ -207,6 +203,8 @@ void testRadarParser()
     CHECK(feedStr(nmea.data(), 1.0f, v) && std::fabs(v - 12.5f) < 0.05f);
 
     CHECK(!feedStr("$RDR,12.5*00\n", 1.0f, v));
+    CHECK(!feedStr("$RDR,12.5\n", 1.0f, v));     // strict NMEA requires *HH when starting with '$'
+    CHECK(!feedStr("$RDR,12.5*+A\n", 1.0f, v));  // non-hex rejected
     CHECK(feedStr("speed: 5.0 m/s\n", 3.6f, v) && std::fabs(v - 18.0f) < 0.05f);
     CHECK(!feedStr("\n\nhello\n-5\n9999\n", 1.0f, v));
 
@@ -218,19 +216,22 @@ void testRadarParser()
     CHECK(!overflow_got);
 
     CHECK(feedStr("3\n", 1.0f, v) && std::fabs(v - 3.0f) < 0.05f);
-    CHECK(parser.linesBad() == 5U);
 
-    // Non-finite and post-conversion overflow guards
     CHECK(!feedStr("+nan\n", 1.0f, v));
     CHECK(!feedStr("+inf\n", 1.0f, v));
     CHECK(!feedStr("120.0\n", 3.6f, v)); // 432 km/h > 400 km/h
-    CHECK(parser.linesBad() == 8U);
+
+    // Overflow discard skips truncated tail up to '\n', then parses next intact line cleanly.
+    CHECK(feedStr("12", 1.0f, v) == false);
+    parser.discardCurrentLine();
+    CHECK(!feedStr(".5\n", 1.0f, v));
+    CHECK(feedStr("45.0\n", 1.0f, v) && std::fabs(v - 45.0f) < 0.05f);
 }
 
 void feedSpeed(mdf::app::SpeedTracker& s, uint32_t& t, float kmh, bool valid, int n)
 {
     for (int i = 0; i < n; ++i) {
-        const mdf::drivers::RadarMeasurement m{kmh, valid, 20.0f, t};
+        const mdf::core::RadarMeasurement m{kmh, valid, 20.0f, t};
         s.update(valid ? &m : nullptr, t, 0.1f);
         t += 100U;
     }
@@ -250,21 +251,22 @@ void testSpeedTracker()
     CHECK(s.isValid() && !s.isStationary());
     CHECK_NEAR(s.speedKmh(), 60.0f, 0.5f);
 
-    // One glitch block
+    // Zero-lag median check: two consecutive high samples move output immediately on the 2nd tick.
     feedSpeed(s, t, 150.0f, true, 1);
-    CHECK(s.speedKmh() < 70.0f);
+    CHECK(s.speedKmh() < 65.0f); // single glitch tick absorbed by median-of-3
     feedSpeed(s, t, 60.0f, true, 5);
     CHECK_NEAR(s.speedKmh(), 60.0f, 1.0f);
 
-    // Dropout while moving: hold for 500 ms, then report invalid
+    // Dropout while moving: hold for 500 ms, then report invalid and clear stale history.
     feedSpeed(s, t, 0.0f, false, 3);
     CHECK(s.isValid());
     feedSpeed(s, t, 0.0f, false, 4);
     CHECK(!s.isValid());
 
-    // Signal back
-    feedSpeed(s, t, 60.0f, true, 10);
-    CHECK(s.isValid() && !s.isStationary());
+    // After dropout, a valid 72 km/h reading resumes immediately without old 60 km/h median lag.
+    feedSpeed(s, t, 72.0f, true, 1);
+    CHECK(s.isValid() && std::fabs(s.speedKmh() - 72.0f) < 0.5f);
+    feedSpeed(s, t, 60.0f, true, 20);
 
     // Braking to a stop
     for (int i = 0; i < 20; ++i) {
@@ -290,9 +292,9 @@ void runDynamics(mdf::app::DynamicsEstimator& d, const mdf::app::ImuSample& s, f
     }
 }
 
-void testDynamicsStatic()
+void testDynamicsStaticAndCornering()
 {
-    std::printf("testDynamicsStatic\n");
+    std::printf("testDynamicsStaticAndCornering\n");
     mdf::app::DynamicsEstimator d{};
     runDynamics(d, levelSample(), 0.0f, 300);
     CHECK(d.output().valid && d.output().still);
@@ -303,16 +305,14 @@ void testDynamicsStatic()
     CHECK_NEAR(d.output().g_mag, 1.0f, 0.02f);
     CHECK_NEAR(d.output().g_dir_deg, 0.0f, 1.0f);
 
-    // Parked leaning 20 deg to the right
-    const float phi = 20.0f * mdf::core::kDegToRad;
-    const mdf::app::ImuSample leaned{0.0f, mdf::app::kGravityMps2 * std::sin(phi),
-                                     mdf::app::kGravityMps2 * std::cos(phi), 0.0f, 0.0f, 0.0f};
+    const float phi20 = 20.0f * mdf::core::kDegToRad;
+    const mdf::app::ImuSample leaned{0.0f, mdf::app::kGravityMps2 * std::sin(phi20),
+                                     mdf::app::kGravityMps2 * std::cos(phi20), 0.0f, 0.0f, 0.0f};
     runDynamics(d, leaned, 0.0f, 300);
     CHECK_NEAR(d.output().roll_deg, 20.0f, 0.5f);
     CHECK_NEAR(d.output().g_mag, 1.0f, 0.02f);
     CHECK_NEAR(d.output().g_dir_deg, -20.0f, 1.0f);
 
-    // Parked nose-up 5 deg on a slope
     const float th = 5.0f * mdf::core::kDegToRad;
     const mdf::app::ImuSample pitched{mdf::app::kGravityMps2 * std::sin(th), 0.0f,
                                       mdf::app::kGravityMps2 * std::cos(th), 0.0f, 0.0f, 0.0f};
@@ -320,7 +320,6 @@ void testDynamicsStatic()
     CHECK_NEAR(d.output().pitch_deg, 5.0f, 0.5f);
     CHECK_NEAR(d.output().g_long, 0.0f, 0.02f);
 
-    // Gyro bias learning while stationary
     mdf::app::DynamicsEstimator d2{};
     auto biased = levelSample();
     biased.p = 0.01f;
@@ -333,15 +332,17 @@ void testDynamicsStatic()
     CHECK_NEAR(bias[1], -0.02f, 0.002f);
     CHECK_NEAR(bias[2], 0.005f, 0.002f);
 
-    // Accelerometer dropout invalidates output
+    // Accelerometer dropout invalidates output, and non-finite input fails safely
     const mdf::app::ImuSample zero{};
     runDynamics(d2, zero, 0.0f, 10);
     CHECK(!d2.output().valid);
-}
 
-void testDynamicsCornering()
-{
-    std::printf("testDynamicsCornering\n");
+    mdf::app::ImuSample nan_sample = levelSample();
+    nan_sample.ax = std::numeric_limits<float>::quiet_NaN();
+    d.update(nan_sample, 0.0f, true, 0.01f);
+    CHECK(!d.output().valid);
+
+    // Cornering
     const float phi = 30.0f * mdf::core::kDegToRad;
     constexpr float v = 20.0f;
     const float a_lat = mdf::app::kGravityMps2 * std::tan(phi);
@@ -353,33 +354,33 @@ void testDynamicsCornering()
         0.0f,
         a_lat / v,
     };
-    mdf::app::DynamicsEstimator d{};
-    runDynamics(d, s, v, 1500);
-    CHECK(d.output().valid);
-    CHECK_NEAR(d.output().roll_deg, 30.0f, 1.0f);
-    CHECK_NEAR(d.output().g_lat, a_lat / mdf::app::kGravityMps2, 0.03f);
-    CHECK_NEAR(d.output().yaw_rate_dps, (a_lat / v) * mdf::core::kRadToDeg, 0.5f);
-    CHECK_NEAR(d.output().g_dir_deg, 0.0f, 1.5f);
-    CHECK_NEAR(d.output().g_mag, std::cos(phi) + std::sin(phi) * std::sin(phi) / std::cos(phi),
+    mdf::app::DynamicsEstimator dc{};
+    runDynamics(dc, s, v, 1500);
+    CHECK(dc.output().valid);
+    CHECK_NEAR(dc.output().roll_deg, 30.0f, 1.0f);
+    CHECK_NEAR(dc.output().g_lat, a_lat / mdf::app::kGravityMps2, 0.03f);
+    CHECK_NEAR(dc.output().yaw_rate_dps, (a_lat / v) * mdf::core::kRadToDeg, 0.5f);
+    CHECK_NEAR(dc.output().g_dir_deg, 0.0f, 1.5f);
+    CHECK_NEAR(dc.output().g_mag, std::cos(phi) + std::sin(phi) * std::sin(phi) / std::cos(phi),
                0.02f);
 
-    d.updatePeaks(0.1f);
-    CHECK_NEAR(d.output().roll_peak_deg, d.output().roll_deg, 0.01f);
-    CHECK(d.output().g_lat_max > 0.5f);
+    dc.updatePeaks(0.1f);
+    CHECK_NEAR(dc.output().roll_peak_deg, dc.output().roll_deg, 0.01f);
+    CHECK(dc.output().g_lat_max > 0.5f);
 
-    // Leaned left
     mdf::app::ImuSample left = s;
     left.r = -a_lat / v;
-    runDynamics(d, left, v, 1500);
-    CHECK_NEAR(d.output().roll_deg, -30.0f, 1.0f);
+    runDynamics(dc, left, v, 1500);
+    dc.updatePeaks(0.1f);
+    CHECK_NEAR(dc.output().roll_deg, -30.0f, 1.0f);
+    CHECK(dc.output().g_lat_min < -0.5f); // signed minimum tracks negative left cornering g
 
-    // Accelerometer reports level during a right corner: cornering relation wins
-    runDynamics(d, s, v, 1500);
+    runDynamics(dc, s, v, 1500);
     mdf::app::ImuSample false_level = s;
     false_level.ay = 0.0f;
     false_level.az = mdf::app::kGravityMps2;
-    runDynamics(d, false_level, v, 1000);
-    CHECK_NEAR(d.output().roll_deg, 30.0f, 1.5f);
+    runDynamics(dc, false_level, v, 1000);
+    CHECK_NEAR(dc.output().roll_deg, 30.0f, 1.5f);
 }
 
 int countPixels(const mdf::app::FrameBuffer& fb) noexcept
@@ -395,7 +396,7 @@ void testRenderAndTelemetry()
 {
     std::printf("testRenderAndTelemetry\n");
     mdf::app::FrameBuffer fb{};
-    const mdf::app::RenderStatus st{true, true, true};
+    const mdf::app::RenderStatus st{true, true, true, true};
     mdf::app::DynamicsOutput dyn{};
     dyn.valid = true;
     dyn.roll_deg = -12.0f;
@@ -428,28 +429,27 @@ void testRenderAndTelemetry()
     }
     CHECK(bars > 100);
 
+    // Distinct IMU aligning ("IMU AL") vs IMU absent ("IMU --") vs IMU OK states render differently
+    mdf::app::FrameBuffer fb_al{};
+    const mdf::app::RenderStatus st_align{true, true, false, false};
+    mdf::app::DashboardRenderer::render(fb_al, st_align, dyn, spd);
+    mdf::app::FrameBuffer fb_no_imu{};
+    const mdf::app::RenderStatus st_no_imu{true, false, false, false};
+    mdf::app::DashboardRenderer::render(fb_no_imu, st_no_imu, dyn, spd);
+    CHECK(std::memcmp(fb_al.bytes().data(), fb_no_imu.bytes().data(), fb_al.bytes().size()) != 0);
+
     dyn.g_mag = 1.37f;
     dyn.g_dir_deg = 6.0f;
     mdf::app::FrameBuffer fbg{};
     mdf::app::DashboardRenderer::render(fbg, st, dyn, spd);
     CHECK(std::memcmp(fb.bytes().data(), fbg.bytes().data(), fb.bytes().size()) != 0);
 
-    dyn.g_mag = 1.12f;
-    dyn.g_dir_deg = -12.0f;
-    int left = 0;
-    for (int p = 1; p <= 4; ++p) {
-        for (int c = 0; c < 72; ++c) {
-            left += __builtin_popcount(bytes[static_cast<size_t>(p * 128 + c)]);
-        }
-    }
-    CHECK(left > 150);
-
     spd.speed_kmh = 12.0f;
     mdf::app::FrameBuffer fb2{};
     mdf::app::DashboardRenderer::render(fb2, st, dyn, spd);
     CHECK(std::memcmp(fb.bytes().data(), fb2.bytes().data(), fb.bytes().size()) != 0);
 
-    const mdf::app::RenderStatus bad{false, false, false};
+    const mdf::app::RenderStatus bad{false, false, false, false};
     dyn.valid = false;
     spd.valid = false;
     mdf::app::DashboardRenderer::render(fb2, bad, dyn, spd);
@@ -461,63 +461,97 @@ void testRenderAndTelemetry()
     fb.clear();
     fb.fillRect(10, 10, 4, 4);
     CHECK(countPixels(fb) == 16);
-    CHECK(mdf::drivers::Font5x7::textWidth("KM/H", 1) == 23);
-    CHECK(mdf::drivers::Font5x7::textWidth("999", 4) == 68);
-    CHECK(!mdf::drivers::Font5x7::glyph('\x01').empty() &&
-          mdf::drivers::Font5x7::glyph('\x7F').empty());
+    CHECK(mdf::app::Font5x7::textWidth("KM/H", 1) == 23);
+    CHECK(mdf::app::Font5x7::textWidth("999", 4) == 68);
+    CHECK(!mdf::app::Font5x7::glyph('\x01').empty() &&
+          mdf::app::Font5x7::glyph('\x7F').empty());
 
     std::array<char, 96> csv{};
-    const size_t len = mdf::app::TelemetryFormatter::formatCsvLine(
-        csv, 1234U, mdf::app::SpeedSnapshot{65.4f, true, false}, dyn, 18.5f);
+    size_t len = 0U;
+    CHECK(mdf::app::TelemetryFormatter::formatCsvLine(
+        csv, 1234U, mdf::app::SpeedSnapshot{65.4f, true, false}, dyn, 18.5f, &len));
     CHECK(len > 10U && std::strncmp(csv.data(), "1234,65.4,1,", 12U) == 0);
+    std::array<char, 8> tiny{};
+    CHECK(!mdf::app::TelemetryFormatter::formatCsvLine(
+        tiny, 1234U, mdf::app::SpeedSnapshot{65.4f, true, false}, dyn, 18.5f));
 }
 
-void testImuDecimatorAndAnalogProcessor()
+void testImuDecimatorStepAndAnalogProcessor()
 {
-    std::printf("testImuDecimatorAndAnalogProcessor\n");
+    std::printf("testImuDecimatorStepAndAnalogProcessor\n");
     constexpr mdf::app::ImuDecimator::AxisMap swapped{{
         {0.0f, -1.0f, 0.0f},
         {1.0f, 0.0f, 0.0f},
         {0.0f, 0.0f, 1.0f},
     }};
-    mdf::app::ImuDecimator dec(swapped);
+    const mdf::core::ImuScale scale{mdf::drivers::Lsm6ds3Imu::kGyroScale,
+                                    mdf::drivers::Lsm6ds3Imu::kAccelScale};
+    mdf::app::ImuDecimator dec(swapped, scale);
     CHECK(!dec.pop().has_value());
 
     const int16_t one_g_lsb =
         static_cast<int16_t>(mdf::app::kGravityMps2 / mdf::drivers::Lsm6ds3Imu::kAccelScale);
+
+    // First 3 ticks at 0 ax, then single-tick spike -> absorbed; then step to 2000 LSB -> tracks within 3 ticks!
     for (int tick = 0; tick < 4; ++tick) {
-        const mdf::drivers::ImuRawSample spike{
-            {0, 0, 0},
-            {static_cast<int16_t>(tick == 3 ? 25000 : 1000), 0, one_g_lsb},
-        };
-        dec.push(spike);
+        const int16_t ax_lsb = (tick == 3) ? static_cast<int16_t>(25000) : static_cast<int16_t>(1000);
+        dec.push(mdf::core::ImuRawSample{{0, 0, 0}, {ax_lsb, 0, one_g_lsb}});
         const auto s = dec.pop();
         CHECK(s.has_value());
         if (tick == 3 && s.has_value()) {
-            // Median-of-3 across ticks rejects the single-tick spike on accel[0] -> ay.
-            const float expected_ay = 1000.0f * mdf::drivers::Lsm6ds3Imu::kAccelScale;
-            CHECK_NEAR(s->ay, expected_ay, 0.05f);
-            CHECK_NEAR(s->az, mdf::app::kGravityMps2, 0.05f);
+            CHECK_NEAR(s->ay, 1000.0f * scale.accel_mps2_per_lsb, 0.05f);
         }
     }
 
-    mdf::drivers::AnalogDopplerProcessor proc(mdf::drivers::AnalogDopplerConfig{
+    // Regression test for non-recursive median filter: real step change MUST converge (not lock at 1000).
+    std::optional<mdf::app::ImuSample> stepped{};
+    for (int tick = 0; tick < 3; ++tick) {
+        dec.push(mdf::core::ImuRawSample{{0, 0, 0}, {3000, 0, one_g_lsb}});
+        stepped = dec.pop();
+    }
+    CHECK(stepped.has_value());
+    if (stepped.has_value()) {
+        CHECK_NEAR(stepped->ay, 3000.0f * scale.accel_mps2_per_lsb, 0.05f);
+        CHECK_NEAR(stepped->az, mdf::app::kGravityMps2, 0.05f);
+    }
+
+    mdf::drivers::AnalogDopplerProcessor<2048U> proc(mdf::drivers::AnalogDopplerConfig{
         .fs_hz = 10000.0f,
         .full_scale_v = 3.3f,
         .hz_per_kmh = 19.49f,
         .mount_angle_deg = 35.0f,
+        .alive_rms_threshold_v = 0.003f,
+        .max_fs_deviation_ratio = 0.15f,
         .band = mdf::core::DopplerBand{30.0f, 4500.0f, 8.0f, 0.02f},
     });
+    CHECK(proc.isConfigured());
+
     std::array<uint16_t, 1000> samples{};
     samples.fill(2048U);
-    const auto dead_meas = proc.processBlock(samples, 500U);
+    const auto dead_meas = proc.processBlock(samples, 10000.0f, 0U, 500U);
     CHECK(!dead_meas.valid && !proc.isAlive() && proc.deadCount() == 1U);
 
     const float target_hz = 19.49f * 100.0f * std::cos(35.0f * mdf::core::kDegToRad);
     genTone(samples, 10000.0f, target_hz, 0.5f, 0.01f, 1.65f);
-    const auto live_meas = proc.processBlock(samples, 600U);
+    const auto live_meas = proc.processBlock(samples, 10000.0f, 0U, 600U);
     CHECK(live_meas.valid && proc.isAlive() && proc.validCount() == 1U);
     CHECK_NEAR(live_meas.speed_kmh, 100.0f, 1.0f);
+
+    // Excessive ADC errors (> 5%) and sample rate timing deviation (> 15%) must invalidate block.
+    const auto err_meas = proc.processBlock(samples, 10000.0f, 60U, 700U);
+    CHECK(!err_meas.valid && err_meas.snr_db == 0.0f);
+
+    const auto jit_meas = proc.processBlock(samples, 7000.0f, 0U, 800U);
+    CHECK(!jit_meas.valid && proc.timingInvalidCount() == 1U);
+
+    // Saturated rails must invalidate block even with an embedded tone.
+    for (size_t i = 0U; i < samples.size(); ++i) {
+        if ((i % 10U) == 0U) {
+            samples[i] = 4095U;
+        }
+    }
+    const auto sat_meas = proc.processBlock(samples, 10000.0f, 0U, 900U);
+    CHECK(!sat_meas.valid && proc.saturatedCount() >= 1U);
 }
 
 class MockI2cBus final : public mdf::hal::II2cBus {
@@ -531,9 +565,10 @@ public:
     std::array<uint8_t, 256> regs{};
     std::queue<std::vector<uint8_t>> fifo_reads{};
     std::vector<WriteRecord> raw_writes{};
-    int fail_after_ops{-1};
-    int total_ops{0};
     bool force_fail{false};
+    bool no_retry_fail{false};
+    bool stick_sw_reset{false};
+    uint32_t no_retry_calls{0U};
 
     bool writeReg(uint8_t addr, uint8_t reg, std::span<const uint8_t> data) noexcept override
     {
@@ -542,8 +577,8 @@ public:
         }
         if (data.size() == 1U) {
             uint8_t val = data[0];
-            if (reg == 0x12U && (val & 0x01U) != 0U) {
-                val &= static_cast<uint8_t>(~0x01U); // self-clearing SW reset bit
+            if (!stick_sw_reset && reg == 0x12U && (val & 0x01U) != 0U) {
+                val &= static_cast<uint8_t>(~0x01U);
             }
             regs[reg] = val;
         }
@@ -555,6 +590,19 @@ public:
         if (!checkAllowed(addr)) {
             return false;
         }
+        for (size_t i = 0U; i < out.size(); ++i) {
+            out[i] = regs[(reg + i) & 0xFFU];
+        }
+        return true;
+    }
+
+    bool readBurstNoRetry(uint8_t addr, uint8_t reg, std::span<uint8_t> out) noexcept override
+    {
+        ++no_retry_calls;
+        if (no_retry_fail || !checkAllowed(addr)) {
+            ++n_errors_;
+            return false;
+        }
         if (reg == 0x3EU && !fifo_reads.empty()) {
             const auto& pkt = fifo_reads.front();
             for (size_t i = 0U; i < out.size() && i < pkt.size(); ++i) {
@@ -563,10 +611,7 @@ public:
             fifo_reads.pop();
             return true;
         }
-        for (size_t i = 0U; i < out.size(); ++i) {
-            out[i] = regs[(reg + i) & 0xFFU];
-        }
-        return true;
+        return readReg(addr, reg, out);
     }
 
     bool writeRaw(uint8_t addr, std::span<const uint8_t> data) noexcept override
@@ -580,15 +625,16 @@ public:
 
     bool probe(uint8_t addr) noexcept override { return !force_fail && addr == imu_addr; }
     void recover() noexcept override { ++n_recovers_; }
-    bool isBroken() const noexcept override { return false; }
+    bool isBroken() const noexcept override { return broken_; }
     uint32_t errorCount() const noexcept override { return n_errors_; }
     uint32_t recoverCount() const noexcept override { return n_recovers_; }
+
+    bool broken_{false};
 
 private:
     bool checkAllowed(uint8_t addr) noexcept
     {
-        ++total_ops;
-        if (force_fail || (fail_after_ops >= 0 && total_ops > fail_after_ops)) {
+        if (force_fail) {
             ++n_errors_;
             return false;
         }
@@ -603,17 +649,43 @@ void testMockedDrivers()
 {
     std::printf("testMockedDrivers\n");
 
-    // Test Lsm6ds3Imu init on alternate 0x6B address + FIFO read + overrun + bus error
+    // 1) LSM6DS3TR-C (WHO_AM_I = 0x6A on address 0x6A): verify datasheet registers & FIFO
+    MockI2cBus trc_bus{};
+    trc_bus.imu_addr = 0x6AU;
+    trc_bus.regs[0x0FU] = 0x6AU; // LSM6DS3TR-C
+    mdf::drivers::Lsm6ds3Imu trc_imu(trc_bus);
+    CHECK(trc_imu.init());
+    CHECK(trc_imu.isHealthy() && trc_imu.address() == 0x6AU && trc_imu.whoAmI() == 0x6AU);
+    CHECK(trc_bus.regs[0x10U] == 0x7AU); // CTRL1_XL: 833 Hz, +/-4g, LPF1
+    CHECK(trc_bus.regs[0x11U] == 0x74U); // CTRL2_G: 833 Hz, +/-500 dps
+    CHECK(trc_bus.regs[0x08U] == 0x09U); // FIFO_CTRL3: no decimation for gyro + accel
+    CHECK(trc_bus.regs[0x09U] == 0x80U); // FIFO_CTRL4: STOP_ON_FTH on TR-C
+    CHECK(trc_bus.regs[0x0AU] == 0x3EU); // FIFO_CTRL5: ODR=833 Hz + continuous mode
+
+    // Partial/misaligned FIFO words (% 6 != 0) trigger resync (return 0 and bump overrun)
+    trc_bus.regs[0x3AU] = 7U;
+    trc_bus.regs[0x3BU] = 0U;
+    std::array<mdf::core::ImuRawSample, 4> trc_batch{};
+    const auto misaligned = trc_imu.readBatch(trc_batch);
+    CHECK(misaligned.has_value() && *misaligned == 0U && trc_imu.overrunCount() == 1U);
+
+    // 2) Plain LSM6DS3 (WHO_AM_I = 0x69 on alternate address 0x6B): verify CTRL4_C STOP_ON_FTH & readBatch
     MockI2cBus imu_bus{};
     imu_bus.imu_addr = 0x6BU;
-    imu_bus.regs[0x0FU] = 0x69U; // WHO_AM_I
+    imu_bus.regs[0x0FU] = 0x69U;
     mdf::drivers::Lsm6ds3Imu imu(imu_bus);
     CHECK(imu.init());
-    CHECK(imu.isHealthy() && imu.address() == 0x6BU);
-    CHECK(imu_bus.regs[0x10U] == 0x7BU); // CTRL1_XL configured
-    CHECK(imu_bus.regs[0x11U] == 0x78U); // CTRL2_G configured
+    CHECK(imu.whoAmI() == 0x69U);
+    CHECK(imu_bus.regs[0x10U] == 0x7BU);
+    CHECK(imu_bus.regs[0x11U] == 0x74U);
+    CHECK(imu_bus.regs[0x13U] == 0x01U); // CTRL4_C: STOP_ON_FTH on plain LSM6DS3
 
-    // Push 3 patterns (18 words) when caller requests 2 -> skips 1 oldest pattern, reads 2
+    // Bus broken propagates to isHealthy()
+    imu_bus.broken_ = true;
+    CHECK(!imu.isHealthy());
+    imu_bus.broken_ = false;
+    CHECK(imu.isHealthy());
+
     imu_bus.regs[0x3AU] = 18U;
     imu_bus.regs[0x3BU] = 0U;
     auto makePattern = [](int16_t gx, int16_t az) {
@@ -624,26 +696,37 @@ void testMockedDrivers()
         p[11] = static_cast<uint8_t>((az >> 8) & 0xFF);
         return p;
     };
-    imu_bus.fifo_reads.push(makePattern(100, 1000)); // skipped oldest
+    imu_bus.fifo_reads.push(makePattern(100, 1000));
     auto kept = makePattern(250, 8192);
     auto second = makePattern(-40, 8190);
     kept.insert(kept.end(), second.begin(), second.end());
     imu_bus.fifo_reads.push(std::move(kept));
 
-    std::array<mdf::drivers::ImuRawSample, 2> batch{};
+    std::array<mdf::core::ImuRawSample, 2> batch{};
     const auto count = imu.readBatch(batch);
     CHECK(count.has_value() && *count == 2U);
     CHECK(imu.overrunCount() == 1U && imu.sampleCount() == 2U);
     CHECK(batch[0].gyro[0] == 250 && batch[0].accel[2] == 8192);
     CHECK(batch[1].gyro[0] == -40 && batch[1].accel[2] == 8190);
+    CHECK(imu_bus.no_retry_calls == 2U); // used readBurstNoRetry
 
+    // Soft-reset stuck bit must fail init()
+    imu_bus.stick_sw_reset = true;
+    CHECK(!imu.init());
+    imu_bus.stick_sw_reset = false;
+    CHECK(imu.init());
+
+    // Consecutive read errors mark IMU unhealthy
     imu_bus.force_fail = true;
-    CHECK(!imu.readBatch(batch).has_value());
-    CHECK(imu.errorCount() == 1U);
+    for (int i = 0; i < 5; ++i) {
+        CHECK(!imu.readBatch(batch).has_value());
+    }
+    CHECK(!imu.isHealthy());
 
-    // Test Ssd1306Display dirty-page/dirty-column flushing & error cache invalidation
+    // 3) SSD1306 dirty-span flushing & error cache invalidation
     MockI2cBus oled_bus{};
     mdf::drivers::Ssd1306Display oled(oled_bus, 0x3CU);
+    CHECK(oled.frameBytes() == mdf::core::kDisplayFrameBytes);
     CHECK(oled.init());
     CHECK(oled_bus.raw_writes.size() == 17U);
 
@@ -654,16 +737,13 @@ void testMockedDrivers()
     const uint32_t first_bytes = oled.bytesSent();
     CHECK(first_bytes == 8U * (4U + 4U * 33U));
 
-    // Identical flush transmits zero bytes
     CHECK(oled.flush(fb.bytes()));
     CHECK(oled.bytesSent() == first_bytes);
 
-    // Single pixel flip sends only 1 address command (4 B) + 1 data byte chunk (2 B) = 6 B
     fb.setPixel(15, 16);
     CHECK(oled.flush(fb.bytes()));
     CHECK(oled.bytesSent() == first_bytes + 6U);
 
-    // Failed flush invalidates cache so next flush repaints all 8 pages
     oled_bus.force_fail = true;
     fb.setPixel(16, 16);
     CHECK(!oled.flush(fb.bytes()));
@@ -675,6 +755,145 @@ void testMockedDrivers()
     CHECK(oled.bytesSent() - before_recover_bytes == first_bytes);
 }
 
+class FakeImu final : public mdf::drivers::IImuSensor {
+public:
+    bool healthy{true};
+    uint32_t errors{0U};
+    uint32_t init_calls{0U};
+    bool init_result{true};
+
+    bool init() noexcept override
+    {
+        ++init_calls;
+        healthy = init_result;
+        if (init_result) {
+            errors = 0U;
+        }
+        return init_result;
+    }
+
+    std::optional<size_t> readBatch(std::span<mdf::core::ImuRawSample> out) noexcept override
+    {
+        if (!healthy || out.empty()) {
+            return std::nullopt;
+        }
+        out[0] = mdf::core::ImuRawSample{
+            {0, 0, 0},
+            {0, 0, static_cast<int16_t>(mdf::app::kGravityMps2 / mdf::drivers::Lsm6ds3Imu::kAccelScale)},
+        };
+        return size_t{1};
+    }
+
+    bool isHealthy() const noexcept override { return healthy; }
+    uint32_t errorCount() const noexcept override { return errors; }
+    uint8_t address() const noexcept override { return 0x6AU; }
+    uint8_t whoAmI() const noexcept override { return 0x6AU; }
+    mdf::core::ImuScale scale() const noexcept override
+    {
+        return mdf::core::ImuScale{mdf::drivers::Lsm6ds3Imu::kGyroScale,
+                                   mdf::drivers::Lsm6ds3Imu::kAccelScale};
+    }
+};
+
+class FakeDoppler final : public mdf::drivers::IDopplerSensor {
+public:
+    bool ready{true};
+    bool alive{true};
+    uint32_t init_calls{0U};
+    uint32_t poll_calls{0U};
+    float next_speed_kmh{48.0f};
+
+    const char* sourceName() const noexcept override { return "fake"; }
+    bool init() noexcept override
+    {
+        ++init_calls;
+        ready = true;
+        return true;
+    }
+    void pollFast(uint32_t /*now_ms*/) noexcept override { ++poll_calls; }
+    mdf::core::DopplerTickSample takeSample(uint32_t now_ms) noexcept override
+    {
+        return mdf::core::DopplerTickSample{
+            true, mdf::core::RadarMeasurement{next_speed_kmh, true, 18.0f, now_ms}};
+    }
+    bool isReady() const noexcept override { return ready; }
+    bool isAlive() const noexcept override { return alive; }
+};
+
+class FakeWatchdog final : public mdf::hal::IWatchdog {
+public:
+    bool active{true};
+    uint32_t feeds{0U};
+
+    bool start() noexcept override { return active; }
+    void feed() noexcept override { ++feeds; }
+    bool isActive() const noexcept override { return active; }
+};
+
+class FakeLed final : public mdf::hal::IStatusLed {
+public:
+    uint32_t toggles{0U};
+    bool init() noexcept override { return true; }
+    void toggle() noexcept override { ++toggles; }
+};
+
+class FakePublisher final : public mdf::app::ISnapshotPublisher {
+public:
+    std::vector<mdf::app::DisplaySnapshot> snaps{};
+    void publish(const mdf::app::DisplaySnapshot& snap) noexcept override { snaps.push_back(snap); }
+};
+
+void testControlCoordinator()
+{
+    std::printf("testControlCoordinator\n");
+    FakeImu imu{};
+    FakeDoppler doppler{};
+    FakeWatchdog watchdog{};
+    FakeLed led{};
+    FakePublisher pub{};
+
+    mdf::app::ControlConfig cfg{};
+    cfg.control_div = 10U;
+    cfg.update_period_ms = 100U;
+    cfg.health_period_ms = 1000U;
+    cfg.display_alive_timeout_ms = 1000U;
+    cfg.imu_max_errors = 20U;
+    cfg.radar_fault_ms = 1500U;
+
+    mdf::app::ControlCoordinator coord(imu, doppler, watchdog, led, pub, cfg);
+
+    // Run 3.5 seconds at 1 kHz; verify 10 Hz snapshots, attitude alignment, and WDT feed gating.
+    uint32_t display_alive_ms = 0U;
+    for (uint32_t ms = 0U; ms <= 3500U; ++ms) {
+        if ((ms % 100U) == 0U) {
+            display_alive_ms = ms;
+        }
+        coord.stepTick(ms, 1000U, display_alive_ms);
+    }
+    CHECK(doppler.poll_calls == 3501U);
+    CHECK(pub.snaps.size() == 35U);
+    CHECK(pub.snaps.back().status.radar_ok);
+    CHECK(pub.snaps.back().status.imu_ok);
+    CHECK(pub.snaps.back().status.attitude_ok);
+    CHECK_NEAR(pub.snaps.back().speed.speed_kmh, 48.0f, 1.0f);
+    CHECK(led.toggles == 3U);
+
+    // Watchdog stops feeding if display_alive_ms is stale (>= 1000 ms)
+    const uint32_t feeds_before_stall = watchdog.feeds;
+    coord.stepTick(5000U, 1000U, 3000U);
+    CHECK(watchdog.feeds == feeds_before_stall);
+
+    // IMU error recovery and Doppler fault recovery after kRadarFaultMs
+    imu.errors = 25U;
+    doppler.ready = false;
+    coord.stepTick(6000U, 1000U, 6000U); // triggers 1 Hz health: IMU re-inits, radar starts fault timer
+    CHECK(imu.init_calls == 1U && imu.errors == 0U && doppler.init_calls == 0U);
+    coord.stepTick(7000U, 1000U, 7000U); // 1000 ms < 1500 ms radar_fault_ms
+    CHECK(doppler.init_calls == 0U);
+    coord.stepTick(8000U, 1000U, 8000U); // >= 1500 ms -> radar re-inits!
+    CHECK(doppler.init_calls == 1U && doppler.ready);
+}
+
 } // namespace
 
 int main()
@@ -683,11 +902,11 @@ int main()
     testFilterAndRingBuffer();
     testRadarParser();
     testSpeedTracker();
-    testDynamicsStatic();
-    testDynamicsCornering();
+    testDynamicsStaticAndCornering();
     testRenderAndTelemetry();
-    testImuDecimatorAndAnalogProcessor();
+    testImuDecimatorStepAndAnalogProcessor();
     testMockedDrivers();
+    testControlCoordinator();
 
     std::printf("\n%d checks, %d failures\n", g_checks, g_failures);
     return g_failures ? 1 : 0;

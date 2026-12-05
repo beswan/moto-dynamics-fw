@@ -14,14 +14,14 @@ namespace mdf::drivers {
 
 class Ssd1306Display final : public IDisplay {
 public:
-    static constexpr size_t kWidth = 128U;
-    static constexpr size_t kPages = 8U;
+    static constexpr size_t kWidth = core::kDisplayWidth;
+    static constexpr size_t kPages = static_cast<size_t>(core::kDisplayHeight / 8);
 
     Ssd1306Display(hal::II2cBus& bus, uint8_t addr) noexcept;
 
+    [[nodiscard]] size_t frameBytes() const noexcept override { return core::kDisplayFrameBytes; }
     [[nodiscard]] bool init() noexcept override;
-    [[nodiscard]] bool flush(std::span<const uint8_t, kFrameBufferBytes> fb) noexcept override;
-    void invalidateCache() noexcept override { shadow_valid_ = false; }
+    [[nodiscard]] bool flush(std::span<const uint8_t> fb) noexcept override;
 
     [[nodiscard]] uint32_t flushCount() const noexcept { return n_flush_; }
     [[nodiscard]] uint32_t errorCount() const noexcept { return n_err_; }
@@ -32,7 +32,7 @@ private:
 
     hal::II2cBus& bus_;
     uint8_t addr_;
-    std::array<uint8_t, kFrameBufferBytes> shadow_{};
+    std::array<uint8_t, core::kDisplayFrameBytes> shadow_{};
     bool shadow_valid_{false};
     uint32_t n_flush_{0U};
     uint32_t n_err_{0U};

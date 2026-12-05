@@ -1,8 +1,9 @@
-#include "drivers/font5x7.hpp"
+#include "app/font5x7.hpp"
 
 #include <array>
+#include <cstddef>
 
-namespace mdf::drivers {
+namespace mdf::app {
 
 namespace {
 
@@ -133,4 +134,4 @@ int Font5x7::textWidth(std::string_view s, int scale) noexcept
     return n * (kGlyphWidth * scale + scale) - scale;
 }
 
-} // namespace mdf::drivers
+} // namespace mdf::app

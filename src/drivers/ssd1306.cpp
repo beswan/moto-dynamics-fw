@@ -53,20 +53,23 @@ bool Ssd1306Display::sendCmd(uint8_t cmd, uint8_t arg, bool has_arg) noexcept
 
 bool Ssd1306Display::init() noexcept
 {
+    shadow_valid_ = false;
     for (const auto& step : kInitSequence) {
         if (!sendCmd(step.cmd, step.arg, step.has_arg)) {
             ++n_err_;
-            shadow_valid_ = false;
             return false;
         }
     }
-    shadow_valid_ = false;
     return true;
 }
 
-bool Ssd1306Display::flush(std::span<const uint8_t, kFrameBufferBytes> fb) noexcept
+bool Ssd1306Display::flush(std::span<const uint8_t> fb) noexcept
 {
-    ++n_flush_;
+    if (fb.size() != core::kDisplayFrameBytes) {
+        ++n_err_;
+        return false;
+    }
+
     for (size_t p = 0U; p < kPages; ++p) {
         const uint8_t* row = fb.data() + p * kWidth;
         uint8_t* sh = shadow_.data() + p * kWidth;
@@ -80,11 +83,11 @@ bool Ssd1306Display::flush(std::span<const uint8_t, kFrameBufferBytes> fb) noexc
             while (c0 <= c1 && row[c0] == sh[c0]) {
                 ++c0;
             }
+            if (c0 > c1) {
+                continue;
+            }
             while (c1 > c0 && row[c1] == sh[c1]) {
                 --c1;
-            }
-            if (c0 > c1 || row[c0] == sh[c0]) {
-                continue;
             }
         }
 
@@ -117,7 +120,9 @@ bool Ssd1306Display::flush(std::span<const uint8_t, kFrameBufferBytes> fb) noexc
 
         std::memcpy(sh, row, kWidth);
     }
+
     shadow_valid_ = true;
+    ++n_flush_;
     return true;
 }
 

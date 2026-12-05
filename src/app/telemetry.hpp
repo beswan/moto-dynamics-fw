@@ -14,8 +14,10 @@ namespace mdf::app {
 
 class TelemetryFormatter {
 public:
-    static size_t formatCsvLine(std::span<char> out, uint32_t now_ms, const SpeedSnapshot& spd,
-                                const DynamicsOutput& dyn, float snr_db) noexcept;
+    /// Formats a CSV telemetry line. Returns true if the full line fit into `out` (written_out updated).
+    [[nodiscard]] static bool formatCsvLine(std::span<char> out, uint32_t now_ms,
+                                            const SpeedSnapshot& spd, const DynamicsOutput& dyn,
+                                            float snr_db, size_t* written_out = nullptr) noexcept;
 };
 
 } // namespace mdf::app

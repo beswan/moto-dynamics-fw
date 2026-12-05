@@ -11,14 +11,15 @@
 
 #include "app/dynamics.hpp"
 #include "app/speed_tracker.hpp"
+#include "core/types.hpp"
 
 namespace mdf::app {
 
 class FrameBuffer {
 public:
-    static constexpr int kWidth = 128;
-    static constexpr int kHeight = 64;
-    static constexpr size_t kByteSize = static_cast<size_t>(kWidth * kHeight / 8);
+    static constexpr int kWidth = core::kDisplayWidth;
+    static constexpr int kHeight = core::kDisplayHeight;
+    static constexpr size_t kByteSize = core::kDisplayFrameBytes;
 
     void clear() noexcept;
     void setPixel(int x, int y) noexcept;
@@ -37,6 +38,7 @@ private:
 struct RenderStatus {
     bool radar_ok{false};
     bool imu_ok{false};
+    bool attitude_ok{false};
     bool heartbeat{false};
 };
 

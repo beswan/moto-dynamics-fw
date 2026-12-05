@@ -2,8 +2,6 @@
 
 #include <cmath>
 
-#include "config/app_config.hpp"
-
 namespace mdf::app {
 
 namespace {
@@ -25,9 +23,27 @@ void trackPeak(float& peak, float value, float decay) noexcept
     }
 }
 
+void trackMin(float& min_val, float value, float decay) noexcept
+{
+    if (value <= min_val) {
+        min_val = value;
+    } else if (min_val < 0.0f) {
+        min_val += decay;
+        if (min_val > 0.0f) {
+            min_val = 0.0f;
+        }
+    }
+}
+
 [[nodiscard]] float sanitizePositive(float v, float fallback) noexcept
 {
-    return (v > 1e-4f) ? v : fallback;
+    return (std::isfinite(v) && v > 1e-4f) ? v : fallback;
+}
+
+[[nodiscard]] bool isSampleFinite(const ImuSample& s) noexcept
+{
+    return std::isfinite(s.ax) && std::isfinite(s.ay) && std::isfinite(s.az) &&
+           std::isfinite(s.p) && std::isfinite(s.q) && std::isfinite(s.r);
 }
 
 } // namespace
@@ -40,13 +56,20 @@ DynamicsEstimator::DynamicsEstimator(const DynamicsConfig& cfg) noexcept
 void DynamicsEstimator::configure(const DynamicsConfig& cfg) noexcept
 {
     cfg_ = cfg;
+    cfg_.control_hz = sanitizePositive(cfg.control_hz, 100.0f);
     cfg_.tau_acc_s = sanitizePositive(cfg.tau_acc_s, 0.5f);
     cfg_.tau_dyn_s = sanitizePositive(cfg.tau_dyn_s, 2.5f);
     cfg_.tau_bias_s = sanitizePositive(cfg.tau_bias_s, 2.0f);
     cfg_.tau_trim_s = sanitizePositive(cfg.tau_trim_s, 60.0f);
     cfg_.tau_err_s = sanitizePositive(cfg.tau_err_s, 20.0f);
-    if (cfg_.v_high_mps <= cfg_.v_low_mps) {
+    if (!std::isfinite(cfg_.v_low_mps) || cfg_.v_low_mps < 0.0f) {
+        cfg_.v_low_mps = 1.5f;
+    }
+    if (!std::isfinite(cfg_.v_high_mps) || cfg_.v_high_mps <= cfg_.v_low_mps) {
         cfg_.v_high_mps = cfg_.v_low_mps + 0.5f;
+    }
+    if (!std::isfinite(cfg_.max_gyro_bias) || cfg_.max_gyro_bias <= 0.0f) {
+        cfg_.max_gyro_bias = 0.2f;
     }
     reset();
 }
@@ -56,11 +79,10 @@ void DynamicsEstimator::reset() noexcept
     roll_ = 0.0f;
     pitch_ = 0.0f;
     bias_.fill(0.0f);
-    constexpr float kFs = static_cast<float>(config::kControlHz);
-    axf_.configure(cfg_.accel_lpf_hz, kFs);
-    ayf_.configure(cfg_.accel_lpf_hz, kFs);
-    azf_.configure(cfg_.accel_lpf_hz, kFs);
-    rf_.configure(5.0f, kFs);
+    axf_.configure(cfg_.accel_lpf_hz, cfg_.control_hz);
+    ayf_.configure(cfg_.accel_lpf_hz, cfg_.control_hz);
+    azf_.configure(cfg_.accel_lpf_hz, cfg_.control_hz);
+    rf_.configure(5.0f, cfg_.control_hz);
     t_run_ = 0.0f;
     err_lpf_ = 0.0f;
     aligned_ = false;
@@ -70,8 +92,18 @@ void DynamicsEstimator::reset() noexcept
 void DynamicsEstimator::update(const ImuSample& s, float speed_mps, bool speed_valid,
                                float dt_s) noexcept
 {
-    if (dt_s <= 0.0f || dt_s > 0.1f) {
-        dt_s = 0.01f;
+    if (!isSampleFinite(s)) {
+        out_.valid = false;
+        return;
+    }
+    if (!std::isfinite(dt_s) || dt_s <= 0.0f) {
+        dt_s = 1.0f / cfg_.control_hz;
+    } else {
+        dt_s = core::clampValue(dt_s, 1e-4f, 0.1f);
+    }
+    if (speed_valid && !std::isfinite(speed_mps)) {
+        speed_valid = false;
+        speed_mps = 0.0f;
     }
 
     // Bias-corrected body rates.
@@ -139,16 +171,17 @@ void DynamicsEstimator::update(const ImuSample& s, float speed_mps, bool speed_v
     roll_ = core::clampValue(roll_, -cfg_.roll_limit, cfg_.roll_limit);
     pitch_ = core::clampValue(pitch_, -0.8f, 0.8f);
 
-    // Gyro bias learning: zero-rate update when still, slow trim when cornering.
+    // Gyro bias learning with saturation clamp: zero-rate update when still, slow trim while cornering.
     if (still) {
         const float kb = 1.0f - std::exp(-dt_s / cfg_.tau_bias_s);
-        bias_[0] += kb * p;
-        bias_[1] += kb * q;
-        bias_[2] += kb * r;
+        bias_[0] = core::clampValue(bias_[0] + kb * p, -cfg_.max_gyro_bias, cfg_.max_gyro_bias);
+        bias_[1] = core::clampValue(bias_[1] + kb * q, -cfg_.max_gyro_bias, cfg_.max_gyro_bias);
+        bias_[2] = core::clampValue(bias_[2] + kb * r, -cfg_.max_gyro_bias, cfg_.max_gyro_bias);
     } else if (w_high > 0.5f) {
         const float res = roll_dyn - roll_;
         err_lpf_ += (dt_s / cfg_.tau_err_s) * (res - err_lpf_);
-        bias_[0] -= (dt_s / (cfg_.tau_trim_s * cfg_.tau_dyn_s)) * err_lpf_;
+        bias_[0] = core::clampValue(bias_[0] - (dt_s / (cfg_.tau_trim_s * cfg_.tau_dyn_s)) * err_lpf_,
+                                    -cfg_.max_gyro_bias, cfg_.max_gyro_bias);
     }
 
     // Linear acceleration expressed in vehicle frame.
@@ -166,19 +199,22 @@ void DynamicsEstimator::update(const ImuSample& s, float speed_mps, bool speed_v
     out_.g_mag = amag / kGravityMps2;
     out_.g_dir_deg = std::atan2(-ay, az) * core::kRadToDeg;
     out_.still = still;
-    out_.valid = aligned_ && amag > 0.3f * kGravityMps2 && amag < 3.0f * kGravityMps2;
+    out_.valid = aligned_ && amag > 0.3f * kGravityMps2 && amag < 3.0f * kGravityMps2 &&
+                 std::isfinite(out_.roll_deg) && std::isfinite(out_.pitch_deg);
 }
 
 void DynamicsEstimator::updatePeaks(float dt_s) noexcept
 {
-    if (dt_s <= 0.0f || dt_s > 0.5f) {
+    if (!std::isfinite(dt_s) || dt_s <= 0.0f) {
         dt_s = 0.1f;
+    } else {
+        dt_s = core::clampValue(dt_s, 1e-3f, 0.5f);
     }
     trackPeak(out_.roll_peak_deg, out_.roll_deg, 15.0f * dt_s);
-    trackPeak(out_.g_long_max, out_.g_long, 0.5f * dt_s);
-    trackPeak(out_.g_long_min, -out_.g_long, 0.5f * dt_s);
-    trackPeak(out_.g_lat_max, out_.g_lat, 0.5f * dt_s);
-    trackPeak(out_.g_lat_min, -out_.g_lat, 0.5f * dt_s);
+    trackPeak(out_.g_long_max, (out_.g_long > 0.0f) ? out_.g_long : 0.0f, 0.5f * dt_s);
+    trackMin(out_.g_long_min, out_.g_long, 0.5f * dt_s);
+    trackPeak(out_.g_lat_max, (out_.g_lat > 0.0f) ? out_.g_lat : 0.0f, 0.5f * dt_s);
+    trackMin(out_.g_lat_min, out_.g_lat, 0.5f * dt_s);
 }
 
 } // namespace mdf::app

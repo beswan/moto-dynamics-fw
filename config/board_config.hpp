@@ -11,6 +11,8 @@
 #include <cstddef>
 #include <cstdint>
 
+#include "config/app_config.hpp"
+
 namespace mdf::config {
 
 inline constexpr const char* kFirmwareName = "moto-dynamics-fw";
@@ -40,6 +42,11 @@ inline constexpr size_t kDopplerFftSize = 2048U;
 inline constexpr float kDopplerAdcFullScaleV = 3.3f;
 inline constexpr float kDopplerHzPerKmh = 19.49f;
 inline constexpr float kDopplerMountAngleDeg = 35.0f;
+
+static_assert(kDopplerBandFmaxHz < 0.5f * kDopplerSampleHz,
+              "Doppler upper search frequency must remain strictly below Nyquist");
+static_assert(kDopplerBlockSamples <= kDopplerFftSize,
+              "ADC block size must not exceed FFT size");
 
 // Digital Doppler module over UART0 (D6 TX / D7 RX, 115200 8N1)
 inline constexpr uint32_t kDopplerUartBaud = 115200U;

@@ -28,11 +28,13 @@ Mount the board with the USB-C connector pointing forward (`mdf::config::kImuAxi
 
 ## Architecture (Object-Oriented Zephyr C++20)
 
-- **`src/hal/interfaces.hpp`**: `II2cBus`, `IWatchdog`, `IStatusLed`
-- **`src/core/`**: `BiquadLowPass`, `SpscRingBuffer<T, N>` (wait-free ISR-to-thread atomic ring buffer), `FftProcessor<N>`, `DopplerSpectrumEstimator` (`std::nth_element` median noise floor + parabolic sub-bin interpolation)
-- **`src/drivers/`**: `IImuSensor`, `IDopplerSensor`, `IDisplay`, `Lsm6ds3Imu`, `Ssd1306Display` (dirty-span partial I2C flushing), `AnalogDopplerProcessor`, `Font5x7`
-- **`src/app/`**: `ImuDecimator`, `DynamicsEstimator`, `RadarFrameParser`, `SpeedTracker`, `FrameBuffer`, `DashboardRenderer`, `TelemetryFormatter`
-- **`zephyr/src/`**: `ZephyrI2cBus`, `ZephyrWatchdog`, `ZephyrGpioLed`, `ZephyrAnalogDopplerSensor`, `ZephyrUartDopplerSensor`, `FirmwareRunner` (1 kHz control thread, 10 Hz display thread with dual-liveness watchdog gating), and `main.cpp` composition root
+Strict acyclic layering (`core` ← `hal` ← `drivers`, `core` ← `app`, `zephyr` → all):
+
+- **`src/core/`**: `types.hpp` (shared value objects & geometry constants), `BiquadLowPass`, `SpscRingBuffer<T, N>` (wait-free ISR-to-thread atomic ring buffer), `FftProcessor<N>`, `DopplerSpectrumEstimator<N>`
+- **`src/hal/interfaces.hpp`**: `II2cBus` (including non-retrying `readBurstNoRetry()` for streaming FIFO registers), `IWatchdog`, `IStatusLed`
+- **`src/drivers/`**: `IImuSensor`, `IDopplerSensor`, `IDisplay`, `Lsm6ds3Imu` (LSM6DS3TR-C `0x6A` & LSM6DS3 `0x69` register-verified FIFO setup + readback check), `Ssd1306Display` (dirty-span partial I2C flushing), `AnalogDopplerProcessor<N>`
+- **`src/app/`**: `ImuDecimator` (non-recursive median-of-3 spike rejection), `DynamicsEstimator`, `RadarFrameParser`, `SpeedTracker`, `FrameBuffer`, `Font5x7`, `DashboardRenderer`, `TelemetryFormatter`, `ControlCoordinator`
+- **`zephyr/src/`**: `ZephyrI2cBus`, `ZephyrWatchdog`, `ZephyrGpioLed`, `ZephyrAnalogDopplerSensor` (lock-free triple-buffered 10 kHz ADC capture), `ZephyrUartDopplerSensor` (1024-byte ISR ring buffer + overflow resync), `ZephyrMsgQueue<T, N>`, `FirmwareRunner`, and `main.cpp` composition root
 
 ## Build & Flash (Zephyr RTOS v4.5.0)
 
@@ -49,10 +51,10 @@ west flash --runner uf2
 
 ## Host Unit Tests
 
-Host tests cover the DSP, filters, lock-free SPSC ring buffer, radar parser, speed tracker, attitude estimator, dashboard renderer, telemetry formatter, and mocked-I2C `Lsm6ds3Imu` / `Ssd1306Display` drivers:
+Host tests compile with `-std=c++20 -Wall -Wextra -Werror -Wpedantic -Wconversion -Wshadow` and cover the DSP, filters, lock-free SPSC ring buffer, radar parser, speed tracker, attitude estimator, IMU decimator step/spike tracking, dashboard renderer, telemetry formatter, `ControlCoordinator`, and mocked-I2C `Lsm6ds3Imu` / `Ssd1306Display` drivers:
 
 ```sh
-tools/run_tests.sh            # uses c++ / g++ / clang++ (-std=c++20 -Wall -Wextra -Werror)
+tools/run_tests.sh            # uses c++ / g++ / clang++
 CXX=g++ tools/run_tests.sh
 ```
 
