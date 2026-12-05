@@ -17,7 +17,7 @@ struct SupervisionConfig {
     uint32_t imu_max_errors_per_period{20U};
     uint32_t imu_max_stale_periods{2U};
     uint32_t radar_fault_ms{1500U};
-    uint32_t max_radar_reinit_attempts{3U};
+    uint32_t max_radar_reinit_attempts{3U}; ///< 0 = unlimited recovery attempts
 };
 
 struct SupervisionResult {

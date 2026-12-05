@@ -29,8 +29,8 @@ void ZephyrI2cBus::recover() noexcept
     bool bus_cleared = false;
     if (recovery_pins_.pcfg != nullptr && gpio_is_ready_dt(&recovery_pins_.sda) &&
         gpio_is_ready_dt(&recovery_pins_.scl)) {
-        // Brief sched lock (<100 us) protects shared gpio0 single_ended_mask across
-        // mdf_control (i2c0) and mdf_display (i2c1) threads without blocking ADC ISRs.
+        // Brief sched lock (~120-150 us worst case for 9 pulses + STOP + pinctrl) protects
+        // shared gpio0 single_ended_mask across control/display threads without blocking ADC ISRs.
         k_sched_lock();
         const int sda_cfg_rc = gpio_pin_configure_dt(
             &recovery_pins_.sda, GPIO_INPUT | GPIO_PULL_UP);
@@ -118,7 +118,7 @@ void ZephyrI2cBus::recordResult(bool ok) noexcept
         consecutive_fail_ = 0U;
     }
 
-    if (consecutive_fail_ > kMaxConsecutiveFailures) {
+    if (consecutive_fail_ >= kMaxConsecutiveFailures) {
         broken_ = true;
     } else if (consecutive_fail_ == 0U) {
         broken_ = false;
@@ -131,17 +131,14 @@ bool ZephyrI2cBus::attempt(uint8_t addr, std::span<const uint8_t> w, std::span<u
     int rc = 0;
     bool ok = transferOnce(addr, w, r, rc);
     if (!ok) {
-        recordResult(false);
         if (isBusFault(rc)) {
             recover();
         }
         if (allow_retry) {
             ok = transferOnce(addr, w, r, rc);
-            recordResult(ok);
         }
-    } else {
-        recordResult(true);
     }
+    recordResult(ok);
     return ok;
 }
 

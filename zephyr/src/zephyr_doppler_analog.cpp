@@ -25,9 +25,6 @@ ZephyrAnalogDopplerSensor::ZephyrAnalogDopplerSensor(const struct device* adc_de
 
 bool ZephyrAnalogDopplerSensor::init() noexcept
 {
-    block_stale_.store(false, std::memory_order_release);
-    init_ms_.store(k_uptime_get_32(), std::memory_order_release);
-
     if (hw_wedged_.load(std::memory_order_acquire)) {
         healthy_.store(false, std::memory_order_release);
         return false;
@@ -58,6 +55,8 @@ bool ZephyrAnalogDopplerSensor::init() noexcept
             return false;
         }
 
+        block_stale_.store(false, std::memory_order_release);
+        init_ms_.store(k_uptime_get_32(), std::memory_order_release);
         has_block_.store(false, std::memory_order_release);
         latest_alive_.store(false, std::memory_order_release);
         last_block_ms_.store(0U, std::memory_order_release);
@@ -75,10 +74,10 @@ bool ZephyrAnalogDopplerSensor::init() noexcept
         return true;
     }
 
-    // Sampler thread owns healthy_ updates once started; do not claim recovery optimistically
-    // unless a real ADC block has actually completed cleanly.
+    // Do not clear block_stale_ or force healthy_ on re-init: only a freshly completed
+    // ADC block from samplerLoop() proves hardware liveness.
     initialized_.store(true, std::memory_order_release);
-    return healthy_.load(std::memory_order_acquire);
+    return isHealthy();
 }
 
 enum adc_action ZephyrAnalogDopplerSensor::adcSequenceCallback(
@@ -220,6 +219,7 @@ void ZephyrAnalogDopplerSensor::samplerLoop() noexcept
 
         last_block_ms_.store(now_ms, std::memory_order_release);
         has_block_.store(true, std::memory_order_release);
+        block_stale_.store(false, std::memory_order_release);
         latest_alive_.store(processor_.isAlive(), std::memory_order_release);
         proc_faults_.store(processor_.saturatedCount() + processor_.timingInvalidCount(),
                            std::memory_order_relaxed);
@@ -255,9 +255,7 @@ void ZephyrAnalogDopplerSensor::pollFast(uint32_t now_ms) noexcept
 core::DopplerTickSample ZephyrAnalogDopplerSensor::takeSample(uint32_t /*now_ms*/) noexcept
 {
     core::DopplerTickSample out{};
-    if (!initialized_.load(std::memory_order_acquire) ||
-        !healthy_.load(std::memory_order_acquire) ||
-        hw_wedged_.load(std::memory_order_acquire)) {
+    if (!isHealthy()) {
         return out;
     }
 
