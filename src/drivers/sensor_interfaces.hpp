@@ -28,6 +28,7 @@ public:
 
     [[nodiscard]] virtual bool isHealthy() const noexcept = 0;
     [[nodiscard]] virtual uint32_t errorCount() const noexcept = 0;
+    [[nodiscard]] virtual uint32_t overrunCount() const noexcept = 0;
     [[nodiscard]] virtual uint8_t address() const noexcept = 0;
     [[nodiscard]] virtual uint8_t whoAmI() const noexcept = 0;
     [[nodiscard]] virtual core::ImuScale scale() const noexcept = 0;
@@ -52,11 +53,13 @@ public:
 
     [[nodiscard]] virtual bool isReady() const noexcept = 0;
     [[nodiscard]] virtual bool isAlive() const noexcept = 0;
+    [[nodiscard]] virtual uint32_t faultCount() const noexcept = 0;
 
 protected:
     IDopplerSensor() = default;
 };
 
+/// Abstract monochrome display consuming hardware-agnostic row-major 1-bpp frame buffers.
 class IDisplay {
 public:
     virtual ~IDisplay() = default;
@@ -68,7 +71,7 @@ public:
 
     [[nodiscard]] virtual size_t frameBytes() const noexcept = 0;
     [[nodiscard]] virtual bool init() noexcept = 0;
-    [[nodiscard]] virtual bool flush(std::span<const uint8_t> fb) noexcept = 0;
+    [[nodiscard]] virtual bool flush(std::span<const uint8_t> row_major_fb) noexcept = 0;
 
 protected:
     IDisplay() = default;

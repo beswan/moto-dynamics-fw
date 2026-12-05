@@ -13,7 +13,7 @@
 
 #include "core/types.hpp"
 
-namespace mdf::app {
+namespace mdf::drivers {
 
 class RadarFrameParser {
 public:
@@ -22,7 +22,7 @@ public:
     RadarFrameParser() noexcept = default;
 
     void reset() noexcept;
-    /// Drops the partial line in progress (e.g. after RX ring overflow) until next '\n'.
+    /// Drops the partial line in progress (e.g. after RX ring overflow) until next delimiter.
     void discardCurrentLine() noexcept;
 
     /// Feeds one byte; returns converted ground speed [km/h] upon a complete valid line.
@@ -41,4 +41,4 @@ private:
     uint32_t lines_bad_{0U};
 };
 
-} // namespace mdf::app
+} // namespace mdf::drivers

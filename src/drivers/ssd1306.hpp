@@ -1,5 +1,6 @@
 /*
- * ssd1306.hpp - SSD1306 128x64 OLED driver over I2C with dirty-span flushing.
+ * ssd1306.hpp - SSD1306 128x64 OLED driver over I2C.
+ * Translates row-major 1-bpp frame buffers into SSD1306 GDDRAM page strips with dirty-span flushing.
  */
 #pragma once
 
@@ -21,7 +22,7 @@ public:
 
     [[nodiscard]] size_t frameBytes() const noexcept override { return core::kDisplayFrameBytes; }
     [[nodiscard]] bool init() noexcept override;
-    [[nodiscard]] bool flush(std::span<const uint8_t> fb) noexcept override;
+    [[nodiscard]] bool flush(std::span<const uint8_t> row_major_fb) noexcept override;
 
     [[nodiscard]] uint32_t flushCount() const noexcept { return n_flush_; }
     [[nodiscard]] uint32_t errorCount() const noexcept { return n_err_; }
@@ -29,6 +30,8 @@ public:
 
 private:
     [[nodiscard]] bool sendCmd(uint8_t cmd, uint8_t arg, bool has_arg) noexcept;
+    static void packPageFromRowMajor(std::span<const uint8_t> row_major_fb, size_t page,
+                                     std::span<uint8_t, kWidth> page_out) noexcept;
 
     hal::II2cBus& bus_;
     uint8_t addr_;

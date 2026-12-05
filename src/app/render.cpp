@@ -32,6 +32,13 @@ void formatSigned(std::span<char> out, float v, int width, int decimals) noexcep
     if (out.empty()) {
         return;
     }
+    float half_lsb = 0.5f;
+    for (int i = 0; i < decimals; ++i) {
+        half_lsb *= 0.1f;
+    }
+    if (std::fabs(v) < half_lsb) {
+        v = 0.0f; // prevent "-0" or "-0.00"
+    }
     const int n =
         std::snprintf(out.data(), out.size(), "%+*.*f", width, decimals, static_cast<double>(v));
     if (n < 0 || static_cast<size_t>(n) >= out.size()) {
@@ -48,20 +55,6 @@ void formatSigned(std::span<char> out, float v, int width, int decimals) noexcep
 }
 
 } // namespace
-
-void FrameBuffer::clear() noexcept
-{
-    buf_.fill(0U);
-}
-
-void FrameBuffer::setPixel(int x, int y) noexcept
-{
-    if (static_cast<unsigned>(x) < static_cast<unsigned>(kWidth) &&
-        static_cast<unsigned>(y) < static_cast<unsigned>(kHeight)) {
-        const size_t idx = static_cast<size_t>((y >> 3) * kWidth + x);
-        buf_[idx] |= static_cast<uint8_t>(1U << (y & 7));
-    }
-}
 
 void FrameBuffer::drawHLine(int x0, int x1, int y) noexcept
 {
@@ -126,14 +119,14 @@ void DashboardRenderer::render(FrameBuffer& fb, const RenderStatus& st, const Dy
 {
     fb.clear();
 
-    // Status line
+    // Row 0..6: status bar (zero overlap with main telemetry rows)
     fb.drawText(0, 0, st.radar_ok ? "RADAR OK" : "RADAR --", 1);
     fb.drawText(66, 0, imuStatusLabel(st), 1);
     if (st.heartbeat) {
         fb.fillRect(122, 1, 5, 5);
     }
 
-    // Large right-aligned 3-digit speed readout
+    // Left block (y=8..37): large right-aligned 3-digit speed (scale 3: 51x21 px) + KM/H label
     std::array<char, 48> buf{};
     if (spd.valid) {
         const unsigned v = static_cast<unsigned>(spd.speed_kmh + 0.5f);
@@ -142,30 +135,32 @@ void DashboardRenderer::render(FrameBuffer& fb, const RenderStatus& st, const Dy
         std::snprintf(buf.data(), buf.size(), "--");
     }
     const std::string_view speed_sv(buf.data());
-    const int sx = 3 * 24 - Font5x7::textWidth(speed_sv, 4);
-    fb.drawText(sx, 10, speed_sv, 4);
-    fb.drawText(2, 41, "KM/H", 1);
+    const int sx = 64 - Font5x7::textWidth(speed_sv, 3);
+    fb.drawText(sx, 8, speed_sv, 3);
+    fb.drawText(20, 31, "KM/H", 1);
 
-    // Lean angle
-    fb.drawText(74, 10, "LEAN", 1);
-    if (dyn.valid) {
+    const bool show_dyn = st.attitude_ok && dyn.valid;
+
+    // Right block (y=8..41): LEAN header, roll angle, bar, and pitch/yaw-rate
+    fb.drawText(74, 8, "LEAN", 1);
+    if (show_dyn) {
         std::array<char, 16> deg_buf{};
         formatSigned(deg_buf, core::clampValue(dyn.roll_deg, -99.0f, 99.0f), 3, 0);
         std::snprintf(buf.data(), buf.size(), "%s\x01", deg_buf.data());
     } else {
         std::snprintf(buf.data(), buf.size(), "--");
     }
-    fb.drawText(74, 20, buf.data(), 2);
+    fb.drawText(74, 16, buf.data(), 2);
 
-    // Lean bar: +-60 deg full scale with peak marker
+    // Lean bar (y=30..33): +-60 deg full scale with peak marker
     {
         constexpr int bx = 74;
         constexpr int bw = 54;
-        constexpr int by = 35;
-        constexpr int bh = 5;
+        constexpr int by = 30;
+        constexpr int bh = 4;
         fb.drawRect(bx, by, bw, bh);
         fb.drawVLine(bx + bw / 2, by, by + bh - 1);
-        const float v = core::clampValue(dyn.valid ? (dyn.roll_deg / 60.0f) : 0.0f, -1.0f, 1.0f);
+        const float v = core::clampValue(show_dyn ? (dyn.roll_deg / 60.0f) : 0.0f, -1.0f, 1.0f);
         constexpr int half = bw / 2 - 1;
         if (v > 0.0f) {
             fb.fillRect(bx + bw / 2 + 1, by + 1,
@@ -174,15 +169,15 @@ void DashboardRenderer::render(FrameBuffer& fb, const RenderStatus& st, const Dy
             const int len = static_cast<int>(-v * static_cast<float>(half));
             fb.fillRect(bx + bw / 2 - len, by + 1, len, bh - 2);
         }
-        if (dyn.valid && std::fabs(dyn.roll_peak_deg) > 1.0f) {
+        if (show_dyn && std::fabs(dyn.roll_peak_deg) > 1.0f) {
             const float peak_norm = core::clampValue(dyn.roll_peak_deg / 60.0f, -1.0f, 1.0f);
             const int px = bx + bw / 2 + static_cast<int>(peak_norm * static_cast<float>(half));
             fb.drawVLine(px, by, by + bh - 1);
         }
     }
 
-    // Pitch / yaw-rate readout
-    if (dyn.valid) {
+    // Pitch / yaw-rate readout (y=35..41)
+    if (show_dyn) {
         std::array<char, 16> p{};
         std::array<char, 16> yw{};
         formatSigned(p, core::clampValue(dyn.pitch_deg, -99.0f, 99.0f), 3, 0);
@@ -191,10 +186,10 @@ void DashboardRenderer::render(FrameBuffer& fb, const RenderStatus& st, const Dy
     } else {
         std::snprintf(buf.data(), buf.size(), "P--- Y---");
     }
-    fb.drawText(74, 41, buf.data(), 1);
+    fb.drawText(74, 35, buf.data(), 1);
 
-    // Combined acceleration (gravity + linear): magnitude and tilt direction
-    if (dyn.valid) {
+    // Combined acceleration row (y=43..49)
+    if (show_dyn) {
         std::array<char, 12> gbuf{};
         std::array<char, 12> dir{};
         std::array<char, 12> cbuf{};
@@ -207,13 +202,13 @@ void DashboardRenderer::render(FrameBuffer& fb, const RenderStatus& st, const Dy
     } else {
         std::snprintf(buf.data(), buf.size(), "G --.- --\x01 C --.-");
     }
-    fb.drawText(0, 44, buf.data(), 1);
+    fb.drawText(0, 43, buf.data(), 1);
 
-    // Longitudinal (L) and lateral cornering (C) g bars
-    fb.drawText(0, 52, "L", 1);
-    drawCenteredBar(fb, 8, 52, 120, 5, dyn.valid ? (dyn.g_long / 1.5f) : 0.0f);
-    fb.drawText(0, 59, "C", 1);
-    drawCenteredBar(fb, 8, 59, 120, 5, dyn.valid ? (dyn.g_lat / 1.5f) : 0.0f);
+    // Non-overlapping, unclipped acceleration bars (L: y=50..56, C: y=57..63)
+    fb.drawText(0, 50, "L", 1);
+    drawCenteredBar(fb, 8, 51, 120, 5, show_dyn ? (dyn.g_long / 1.5f) : 0.0f);
+    fb.drawText(0, 57, "C", 1);
+    drawCenteredBar(fb, 8, 58, 120, 5, show_dyn ? (dyn.g_lat / 1.5f) : 0.0f);
 }
 
 } // namespace mdf::app

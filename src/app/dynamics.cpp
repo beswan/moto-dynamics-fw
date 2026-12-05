@@ -62,6 +62,10 @@ void DynamicsEstimator::configure(const DynamicsConfig& cfg) noexcept
     cfg_.tau_bias_s = sanitizePositive(cfg.tau_bias_s, 2.0f);
     cfg_.tau_trim_s = sanitizePositive(cfg.tau_trim_s, 60.0f);
     cfg_.tau_err_s = sanitizePositive(cfg.tau_err_s, 20.0f);
+    cfg_.still_rate = sanitizePositive(cfg.still_rate, 0.04f);
+    cfg_.roll_limit = core::clampValue(sanitizePositive(cfg.roll_limit, 1.2f), 0.1f, 1.5f);
+    cfg_.accel_lpf_hz =
+        core::clampValue(sanitizePositive(cfg.accel_lpf_hz, 6.0f), 0.5f, 0.45f * cfg_.control_hz);
     if (!std::isfinite(cfg_.v_low_mps) || cfg_.v_low_mps < 0.0f) {
         cfg_.v_low_mps = 1.5f;
     }
@@ -89,11 +93,17 @@ void DynamicsEstimator::reset() noexcept
     out_ = DynamicsOutput{};
 }
 
+void DynamicsEstimator::markInvalid() noexcept
+{
+    out_.valid = false;
+    out_.still = false;
+}
+
 void DynamicsEstimator::update(const ImuSample& s, float speed_mps, bool speed_valid,
                                float dt_s) noexcept
 {
     if (!isSampleFinite(s)) {
-        out_.valid = false;
+        markInvalid();
         return;
     }
     if (!std::isfinite(dt_s) || dt_s <= 0.0f) {
@@ -118,9 +128,9 @@ void DynamicsEstimator::update(const ImuSample& s, float speed_mps, bool speed_v
     const float amag = std::sqrt(ax * ax + ay * ay + az * az);
 
     // Motion detection from IMU alone (used when no speed is available).
+    const bool near_1g = std::fabs(amag - kGravityMps2) < 0.15f * kGravityMps2;
     const bool quiet = std::fabs(p) < cfg_.still_rate && std::fabs(q) < cfg_.still_rate &&
-                       std::fabs(r) < cfg_.still_rate &&
-                       std::fabs(amag - kGravityMps2) < 0.15f * kGravityMps2;
+                       std::fabs(r) < cfg_.still_rate && near_1g;
 
     float w_low = 0.0f;
     float w_high = 0.0f;
@@ -130,7 +140,8 @@ void DynamicsEstimator::update(const ImuSample& s, float speed_mps, bool speed_v
                                  0.0f, 1.0f);
         w_high = 1.0f - w_low;
     } else {
-        w_low = quiet ? 1.0f : 0.0f;
+        // Without speed, trust accel fully when quiet and apply weak tilt pull near 1g.
+        w_low = quiet ? 1.0f : (near_1g ? 0.15f : 0.0f);
         w_high = 0.0f;
     }
     const bool still = quiet && (!speed_valid || std::fabs(speed_mps) < 0.5f * cfg_.v_low_mps);
@@ -156,9 +167,9 @@ void DynamicsEstimator::update(const ImuSample& s, float speed_mps, bool speed_v
             pitch_ = pitch_acc;
             aligned_ = true;
         } else if (t_run_ > 2.0f) {
-            // Never seen stationary (powered on while riding): start from best blend.
-            roll_ = w_low * roll_acc + w_high * roll_dyn;
-            pitch_ = w_low * pitch_acc;
+            // Never seen stationary (powered on while riding): initialize from best available estimate.
+            roll_ = speed_valid ? (w_low * roll_acc + w_high * roll_dyn) : roll_acc;
+            pitch_ = pitch_acc;
             aligned_ = true;
         }
     } else {

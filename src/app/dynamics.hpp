@@ -63,6 +63,9 @@ public:
     /// Refreshes peak-hold decay at the display rate (10 Hz nominal).
     void updatePeaks(float dt_s) noexcept;
 
+    /// Invalidates attitude solution immediately when IMU data is unavailable.
+    void markInvalid() noexcept;
+
     [[nodiscard]] const DynamicsOutput& output() const noexcept { return out_; }
     [[nodiscard]] std::array<float, 3> gyroBias() const noexcept { return bias_; }
 

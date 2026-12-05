@@ -182,7 +182,7 @@ private:
     FftProcessor<FftN> fft_{};
     std::array<float, FftN> re_{};
     std::array<float, FftN> im_{};
-    std::array<float, 1024> mag_scratch_{};
+    std::array<float, FftN / 2U> mag_scratch_{};
 };
 
 } // namespace mdf::core

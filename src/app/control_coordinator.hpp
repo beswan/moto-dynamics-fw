@@ -1,6 +1,6 @@
 /*
- * control_coordinator.hpp - hardware- and RTOS-independent 1 kHz / 100 Hz / 10 Hz / 1 Hz
- * control, supervision, and watchdog gating coordinator.
+ * control_coordinator.hpp - hardware- and RTOS-independent 1 kHz / 100 Hz / 10 Hz
+ * control scheduling and watchdog liveness coordinator.
  */
 #pragma once
 
@@ -8,6 +8,7 @@
 #include <cstdint>
 
 #include "app/dynamics.hpp"
+#include "app/fault_supervisor.hpp"
 #include "app/imu_decimator.hpp"
 #include "app/render.hpp"
 #include "app/speed_tracker.hpp"
@@ -22,6 +23,7 @@ struct DisplaySnapshot {
     RenderStatus status{};
     uint32_t timestamp_ms{0U};
     float last_snr_db{0.0f};
+    uint32_t fault_count{0U};
 };
 
 class ISnapshotPublisher {
@@ -42,18 +44,17 @@ protected:
 struct ControlConfig {
     uint32_t control_div{10U};
     uint32_t update_period_ms{100U};
-    uint32_t health_period_ms{1000U};
     uint32_t display_alive_timeout_ms{1000U};
-    uint32_t imu_max_errors{20U};
-    uint32_t radar_fault_ms{1500U};
+    size_t imu_batch_size{8U};
     ImuDecimator::AxisMap imu_axis_map{{{1.0f, 0.0f, 0.0f}, {0.0f, 1.0f, 0.0f}, {0.0f, 0.0f, 1.0f}}};
     DynamicsConfig dynamics_cfg{};
     SpeedConfig speed_cfg{};
+    SupervisionConfig supervision_cfg{};
 };
 
 class ControlCoordinator {
 public:
-    static constexpr size_t kImuBatchCapacity = 8U;
+    static constexpr size_t kMaxImuBatchCapacity = 16U;
 
     ControlCoordinator(drivers::IImuSensor& imu, drivers::IDopplerSensor& doppler,
                        hal::IWatchdog& watchdog, hal::IStatusLed& led,
@@ -72,34 +73,30 @@ public:
     [[nodiscard]] const DynamicsEstimator& dynamics() const noexcept { return dynamics_; }
     [[nodiscard]] const SpeedTracker& speedTracker() const noexcept { return speed_tracker_; }
     [[nodiscard]] const ImuDecimator& decimator() const noexcept { return decimator_; }
+    [[nodiscard]] const FaultSupervisor& supervisor() const noexcept { return supervisor_; }
 
 private:
     void drainImuAndPollDoppler(uint32_t now_ms) noexcept;
     void stepAttitudeEstimator() noexcept;
     void stepTelemetryAndSpeed(uint32_t now_ms) noexcept;
-    void stepHealthSupervision(uint32_t now_ms) noexcept;
 
     drivers::IImuSensor& imu_;
     drivers::IDopplerSensor& doppler_;
     hal::IWatchdog& watchdog_;
-    hal::IStatusLed& led_;
     ISnapshotPublisher& publisher_;
     ControlConfig cfg_;
 
     ImuDecimator decimator_;
     DynamicsEstimator dynamics_;
     SpeedTracker speed_tracker_;
+    FaultSupervisor supervisor_;
 
-    std::array<core::ImuRawSample, kImuBatchCapacity> raw_batch_{};
-    uint32_t tick_{0U};
+    std::array<core::ImuRawSample, kMaxImuBatchCapacity> raw_batch_{};
+    uint32_t sub_tick_{0U};
     uint32_t ctrl_accum_us_{0U};
     bool ctrl_started_{false};
     bool update_started_{false};
     uint32_t last_update_ms_{0U};
-    bool health_started_{false};
-    uint32_t last_health_ms_{0U};
-    bool radar_fault_pending_{false};
-    uint32_t radar_fault_since_ms_{0U};
     uint32_t heartbeat_toggle_{0U};
 };
 

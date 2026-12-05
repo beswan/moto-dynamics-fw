@@ -9,7 +9,7 @@
 namespace mdf::hal {
 
 /// Abstract bidirectional I2C bus with health accounting and recovery.
-/// Threading contract: each bus instance is owned by a single client thread (or synchronized externally).
+/// Threading contract: each bus instance is owned by a single client thread (or externally synchronized).
 class II2cBus {
 public:
     virtual ~II2cBus() = default;
@@ -23,11 +23,14 @@ public:
                                         std::span<const uint8_t> data) noexcept = 0;
     [[nodiscard]] virtual bool readReg(uint8_t addr, uint8_t reg,
                                        std::span<uint8_t> out) noexcept = 0;
-    /// Non-idempotent stream burst read (e.g. hardware FIFO data register): never retried automatically.
+    /// Non-idempotent streaming register read (e.g. FIFO_DATA): never retried automatically.
     [[nodiscard]] virtual bool readBurstNoRetry(uint8_t addr, uint8_t reg,
                                                 std::span<uint8_t> out) noexcept = 0;
     [[nodiscard]] virtual bool writeRaw(uint8_t addr,
                                         std::span<const uint8_t> data) noexcept = 0;
+    /// Non-idempotent raw write (e.g. sequential display RAM chunks): never retried automatically.
+    [[nodiscard]] virtual bool writeRawNoRetry(uint8_t addr,
+                                               std::span<const uint8_t> data) noexcept = 0;
     [[nodiscard]] virtual bool probe(uint8_t addr) noexcept = 0;
     virtual void recover() noexcept = 0;
 

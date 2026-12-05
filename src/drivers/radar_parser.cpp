@@ -1,10 +1,10 @@
-#include "app/radar_parser.hpp"
+#include "drivers/radar_parser.hpp"
 
 #include <cctype>
 #include <cmath>
 #include <cstdlib>
 
-namespace mdf::app {
+namespace mdf::drivers {
 
 void RadarFrameParser::reset() noexcept
 {
@@ -49,10 +49,7 @@ bool RadarFrameParser::verifyChecksum(std::string_view line) noexcept
 
 std::optional<float> RadarFrameParser::feed(char c, float unit_to_kmh) noexcept
 {
-    if (c == '\r') {
-        return std::nullopt;
-    }
-    if (c != '\n') {
+    if (c != '\r' && c != '\n') {
         if (discarding_) {
             return std::nullopt;
         }
@@ -109,4 +106,4 @@ std::optional<float> RadarFrameParser::feed(char c, float unit_to_kmh) noexcept
     return speed_kmh;
 }
 
-} // namespace mdf::app
+} // namespace mdf::drivers

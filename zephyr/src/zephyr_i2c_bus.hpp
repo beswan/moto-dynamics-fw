@@ -17,7 +17,7 @@ class ZephyrI2cBus final : public hal::II2cBus {
 public:
     static constexpr uint32_t kMaxConsecutiveFailures = 5U;
 
-    explicit ZephyrI2cBus(const struct device* dev) noexcept;
+    ZephyrI2cBus(const struct device* dev, uint32_t baud_hz = 400000U) noexcept;
 
     [[nodiscard]] bool writeReg(uint8_t addr, uint8_t reg,
                                 std::span<const uint8_t> data) noexcept override;
@@ -26,6 +26,8 @@ public:
     [[nodiscard]] bool readBurstNoRetry(uint8_t addr, uint8_t reg,
                                         std::span<uint8_t> out) noexcept override;
     [[nodiscard]] bool writeRaw(uint8_t addr, std::span<const uint8_t> data) noexcept override;
+    [[nodiscard]] bool writeRawNoRetry(uint8_t addr,
+                                       std::span<const uint8_t> data) noexcept override;
     [[nodiscard]] bool probe(uint8_t addr) noexcept override;
     void recover() noexcept override;
 
@@ -41,6 +43,7 @@ private:
     void recordResult(bool ok) noexcept;
 
     const struct device* dev_{nullptr};
+    uint32_t baud_hz_{400000U};
     uint32_t n_errors_{0U};
     uint32_t n_recovers_{0U};
     uint32_t consecutive_fail_{0U};
