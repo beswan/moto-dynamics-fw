@@ -45,8 +45,9 @@ public:
     [[nodiscard]] uint32_t recoverCount() const noexcept override { return n_recovers_; }
 
 private:
+    [[nodiscard]] bool isBusFault(int rc) const noexcept;
     [[nodiscard]] bool transferOnce(uint8_t addr, std::span<const uint8_t> w,
-                                    std::span<uint8_t> r) noexcept;
+                                    std::span<uint8_t> r, int& rc_out) noexcept;
     [[nodiscard]] bool attempt(uint8_t addr, std::span<const uint8_t> w,
                                std::span<uint8_t> r, bool allow_retry) noexcept;
     void recordResult(bool ok) noexcept;

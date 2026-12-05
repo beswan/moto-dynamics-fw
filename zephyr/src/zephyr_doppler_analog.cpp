@@ -11,6 +11,7 @@ static_assert(config::kDopplerBlockSamples >= 2U && config::kDopplerBlockSamples
 
 constexpr uint32_t kMaxConsecutiveAdcFailures = 3U;
 constexpr int32_t kAdcBlockTimeoutMs = 250;
+constexpr int kMaxWedgedWaitRetries = 2;
 K_THREAD_STACK_DEFINE(g_sampler_stack, 2560);
 
 } // namespace
@@ -71,12 +72,13 @@ bool ZephyrAnalogDopplerSensor::init() noexcept
                         kSamplerPriority, 0, K_NO_WAIT);
         k_thread_name_set(&sampler_thread_, "mdf_sampler");
         thread_started_ = true;
-    } else {
-        healthy_.store(true, std::memory_order_release);
-        initialized_.store(true, std::memory_order_release);
+        return true;
     }
 
-    return true;
+    // Sampler thread owns healthy_ updates once started; do not claim recovery optimistically
+    // unless a real ADC block has actually completed cleanly.
+    initialized_.store(true, std::memory_order_release);
+    return healthy_.load(std::memory_order_acquire);
 }
 
 enum adc_action ZephyrAnalogDopplerSensor::adcSequenceCallback(
@@ -164,7 +166,18 @@ void ZephyrAnalogDopplerSensor::samplerLoop() noexcept
             healthy_.store(false, std::memory_order_release);
             latest_alive_.store(false, std::memory_order_release);
             adc_err_faults_.fetch_add(1U, std::memory_order_relaxed);
-            while (k_poll(&evt, 1, K_MSEC(200)) != 0) {
+            bool late_completed = false;
+            for (int retry = 0; retry < kMaxWedgedWaitRetries; ++retry) {
+                if (k_poll(&evt, 1, K_MSEC(200)) == 0) {
+                    late_completed = true;
+                    break;
+                }
+            }
+            if (!late_completed) {
+                // ADC interrupt never fired; exit sampler cleanly so FaultSupervisor latches
+                // permanent terminal failure instead of spinning in an unbounded wait loop.
+                initialized_.store(false, std::memory_order_release);
+                return;
             }
             hw_wedged_.store(false, std::memory_order_release);
             continue;
@@ -173,7 +186,7 @@ void ZephyrAnalogDopplerSensor::samplerLoop() noexcept
         unsigned int signaled = 0U;
         int sig_status = 0;
         k_poll_signal_check(&adc_sig_, &signaled, &sig_status);
-        if (signaled == 0U || (sig_status != 0 && sig_status != -EBUSY)) {
+        if (signaled == 0U || sig_status != 0) {
             adc_err_faults_.fetch_add(1U, std::memory_order_relaxed);
             if (++consecutive_fail >= kMaxConsecutiveAdcFailures) {
                 healthy_.store(false, std::memory_order_release);

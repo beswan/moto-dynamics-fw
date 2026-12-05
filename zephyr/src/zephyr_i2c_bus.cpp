@@ -9,6 +9,9 @@
 
 namespace mdf::zephyr_hal {
 
+static_assert(!IS_ENABLED(CONFIG_SMP),
+              "ZephyrI2cBus::recover() k_sched_lock assumes single-core RP2350 build");
+
 ZephyrI2cBus::ZephyrI2cBus(const struct device* dev, uint32_t baud_hz,
                            const I2cRecoveryPins& recovery_pins) noexcept
     : dev_(dev), baud_hz_(baud_hz), recovery_pins_(recovery_pins)
@@ -71,13 +74,30 @@ void ZephyrI2cBus::recover() noexcept
     }
 }
 
+bool ZephyrI2cBus::isBusFault(int rc) const noexcept
+{
+    if (rc == -ETIME || rc == -ETIMEDOUT || rc == -EBUSY) {
+        return true;
+    }
+    if (recovery_pins_.pcfg != nullptr) {
+        if (gpio_is_ready_dt(&recovery_pins_.sda) && gpio_pin_get_dt(&recovery_pins_.sda) == 0) {
+            return true;
+        }
+        if (gpio_is_ready_dt(&recovery_pins_.scl) && gpio_pin_get_dt(&recovery_pins_.scl) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
 bool ZephyrI2cBus::transferOnce(uint8_t addr, std::span<const uint8_t> w,
-                                std::span<uint8_t> r) noexcept
+                                std::span<uint8_t> r, int& rc_out) noexcept
 {
     if (dev_ == nullptr || !device_is_ready(dev_)) {
+        rc_out = -ENODEV;
         return false;
     }
-    int rc = -1;
+    int rc = -EINVAL;
     if (!w.empty() && !r.empty()) {
         rc = i2c_write_read(dev_, addr, w.data(), w.size(), r.data(), r.size());
     } else if (!w.empty()) {
@@ -85,6 +105,7 @@ bool ZephyrI2cBus::transferOnce(uint8_t addr, std::span<const uint8_t> w,
     } else if (!r.empty()) {
         rc = i2c_read(dev_, r.data(), r.size(), addr);
     }
+    rc_out = rc;
     return rc == 0;
 }
 
@@ -107,12 +128,15 @@ void ZephyrI2cBus::recordResult(bool ok) noexcept
 bool ZephyrI2cBus::attempt(uint8_t addr, std::span<const uint8_t> w, std::span<uint8_t> r,
                            bool allow_retry) noexcept
 {
-    bool ok = transferOnce(addr, w, r);
+    int rc = 0;
+    bool ok = transferOnce(addr, w, r, rc);
     if (!ok) {
         recordResult(false);
-        recover();
+        if (isBusFault(rc)) {
+            recover();
+        }
         if (allow_retry) {
-            ok = transferOnce(addr, w, r);
+            ok = transferOnce(addr, w, r, rc);
             recordResult(ok);
         }
     } else {
@@ -163,9 +187,9 @@ bool ZephyrI2cBus::probe(uint8_t addr) noexcept
     uint8_t dummy = 0U;
     const int rc = i2c_read(dev_, &dummy, 1U, addr);
     if (rc != 0) {
-        // Timeout/bus contention indicates a bus fault; plain address NACK during candidate
-        // discovery (-EIO) is expected for unpopulated addresses and must not penalize health.
-        if (rc == -ETIMEDOUT || rc == -EBUSY) {
+        // DW returns -ETIME on SDA/SCL stuck lines; also verify physical bus levels before
+        // treating an error as an unpopulated candidate address NACK.
+        if (isBusFault(rc)) {
             recordResult(false);
             recover();
         }
