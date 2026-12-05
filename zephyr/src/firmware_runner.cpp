@@ -10,6 +10,10 @@ namespace mdf::zephyr_app {
 
 namespace {
 
+constexpr uint32_t kLoopPeriodMs = 1000U / config::kLoopHz;
+static_assert(kLoopPeriodMs >= 1U && (1000U % config::kLoopHz) == 0U,
+              "Loop frequency must divide 1000 ms evenly");
+
 K_THREAD_STACK_DEFINE(g_control_stack, 4096);
 K_THREAD_STACK_DEFINE(g_display_stack, 4096);
 
@@ -18,13 +22,9 @@ K_THREAD_STACK_DEFINE(g_display_stack, 4096);
 FirmwareRunner::FirmwareRunner(drivers::IImuSensor& imu, drivers::IDopplerSensor& doppler,
                                drivers::IDisplay& display, hal::IWatchdog& watchdog,
                                hal::IStatusLed& led, const app::ControlConfig& cfg) noexcept
-    : display_(display), coordinator_(imu, doppler, watchdog, led, *this, cfg)
+    : display_(display),
+      coordinator_(imu, doppler, watchdog, led, publisher_, cfg)
 {
-}
-
-void FirmwareRunner::publish(const app::DisplaySnapshot& snap) noexcept
-{
-    display_q_.pushOverwriteOldest(snap);
 }
 
 void FirmwareRunner::start() noexcept
@@ -34,7 +34,7 @@ void FirmwareRunner::start() noexcept
     }
     started_ = true;
 
-    display_q_.init();
+    publisher_.init();
     display_alive_ms_.store(k_uptime_get_32(), std::memory_order_release);
 
     k_thread_create(&display_thread_, g_display_stack, K_THREAD_STACK_SIZEOF(g_display_stack),
@@ -68,7 +68,7 @@ void FirmwareRunner::controlLoop() noexcept
     uint32_t prev_cyc = k_cycle_get_32();
 
     for (;;) {
-        next_ms += 1;
+        next_ms += static_cast<int64_t>(kLoopPeriodMs);
         const int64_t now64 = k_uptime_get();
         if (next_ms > now64) {
             k_sleep(K_MSEC(next_ms - now64));
@@ -93,7 +93,7 @@ void FirmwareRunner::displayLoop() noexcept
 
     for (;;) {
         app::DisplaySnapshot msg{};
-        if (!display_q_.pop(msg, K_SECONDS(2))) {
+        if (!publisher_.pop(msg, K_SECONDS(2))) {
             continue;
         }
 
@@ -111,7 +111,6 @@ void FirmwareRunner::displayLoop() noexcept
             reinit_attempted = false;
         }
 
-        // Emit 10 Hz CSV telemetry on the display thread so console UART never stalls control.
         if (app::TelemetryFormatter::formatCsvLine(telemetry_line, msg.timestamp_ms, msg.speed,
                                                    msg.dyn, msg.last_snr_db)) {
             std::fputs(telemetry_line.data(), stdout);

@@ -45,6 +45,24 @@ Ssd1306Display::Ssd1306Display(hal::II2cBus& bus, uint8_t addr) noexcept
 {
 }
 
+void Ssd1306Display::packPageFromRowMajor(std::span<const uint8_t> row_major_fb, size_t page,
+                                          std::span<uint8_t, kWidth> page_out) noexcept
+{
+    constexpr size_t kRowStride = kWidth / 8U;
+    for (size_t x = 0U; x < kWidth; ++x) {
+        const size_t col_byte = x >> 3U;
+        const auto col_mask = static_cast<uint8_t>(1U << (x & 7U));
+        uint8_t packed = 0U;
+        for (size_t bit = 0U; bit < 8U; ++bit) {
+            const size_t y = page * 8U + bit;
+            if ((row_major_fb[y * kRowStride + col_byte] & col_mask) != 0U) {
+                packed |= static_cast<uint8_t>(1U << bit);
+            }
+        }
+        page_out[x] = packed;
+    }
+}
+
 bool Ssd1306Display::sendCmd(uint8_t cmd, uint8_t arg, bool has_arg) noexcept
 {
     const std::array<uint8_t, 3> buf{kControlCmd, cmd, arg};
@@ -63,30 +81,31 @@ bool Ssd1306Display::init() noexcept
     return true;
 }
 
-bool Ssd1306Display::flush(std::span<const uint8_t> fb) noexcept
+bool Ssd1306Display::flush(std::span<const uint8_t> row_major_fb) noexcept
 {
-    if (fb.size() != core::kDisplayFrameBytes) {
+    if (row_major_fb.size() != core::kDisplayFrameBytes) {
         ++n_err_;
         return false;
     }
 
+    std::array<uint8_t, kWidth> page_buf{};
     for (size_t p = 0U; p < kPages; ++p) {
-        const uint8_t* row = fb.data() + p * kWidth;
+        packPageFromRowMajor(row_major_fb, p, page_buf);
         uint8_t* sh = shadow_.data() + p * kWidth;
-        if (shadow_valid_ && std::memcmp(row, sh, kWidth) == 0) {
+        if (shadow_valid_ && std::memcmp(page_buf.data(), sh, kWidth) == 0) {
             continue;
         }
 
         size_t c0 = 0U;
         size_t c1 = kWidth - 1U;
         if (shadow_valid_) {
-            while (c0 <= c1 && row[c0] == sh[c0]) {
+            while (c0 <= c1 && page_buf[c0] == sh[c0]) {
                 ++c0;
             }
             if (c0 > c1) {
                 continue;
             }
-            while (c1 > c0 && row[c1] == sh[c1]) {
+            while (c1 > c0 && page_buf[c1] == sh[c1]) {
                 --c1;
             }
         }
@@ -108,8 +127,8 @@ bool Ssd1306Display::flush(std::span<const uint8_t> fb) noexcept
             const size_t n = std::min(c1 - c + 1U, kMaxChunk);
             std::array<uint8_t, kMaxChunk + 1U> buf{};
             buf[0] = kControlData;
-            std::memcpy(buf.data() + 1U, row + c, n);
-            if (!bus_.writeRaw(addr_, std::span<const uint8_t>(buf.data(), n + 1U))) {
+            std::memcpy(buf.data() + 1U, page_buf.data() + c, n);
+            if (!bus_.writeRawNoRetry(addr_, std::span<const uint8_t>(buf.data(), n + 1U))) {
                 ++n_err_;
                 shadow_valid_ = false;
                 return false;
@@ -118,7 +137,7 @@ bool Ssd1306Display::flush(std::span<const uint8_t> fb) noexcept
             c += n;
         }
 
-        std::memcpy(sh, row, kWidth);
+        std::memcpy(sh, page_buf.data(), kWidth);
     }
 
     shadow_valid_ = true;

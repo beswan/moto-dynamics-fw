@@ -23,6 +23,8 @@
 
 static_assert(mdf::config::kImuOdrHz == mdf::drivers::Lsm6ds3Imu::kOdrHz,
               "Board IMU ODR constant must match driver configuration");
+static_assert(mdf::config::kImuBatchSize <= mdf::app::ControlCoordinator::kMaxImuBatchCapacity,
+              "kImuBatchSize exceeds ControlCoordinator batch buffer");
 
 namespace {
 
@@ -52,12 +54,14 @@ void printBootBanner(const mdf::drivers::IImuSensor& imu,
     std::printf("# telemetry: t_ms,speed_kmh,speed_valid,roll_deg,pitch_deg,yaw_dps,g_long,g_lat,snr_db\n");
 }
 
-mdf::zephyr_hal::ZephyrI2cBus g_imu_bus{DEVICE_DT_GET(DT_NODELABEL(i2c0))};
-mdf::zephyr_hal::ZephyrI2cBus g_oled_bus{DEVICE_DT_GET(DT_NODELABEL(i2c1))};
+mdf::zephyr_hal::ZephyrI2cBus g_imu_bus{DEVICE_DT_GET(DT_NODELABEL(i2c0)),
+                                       mdf::config::kImuI2cBaud};
+mdf::zephyr_hal::ZephyrI2cBus g_oled_bus{DEVICE_DT_GET(DT_NODELABEL(i2c1)),
+                                        mdf::config::kOledI2cBaud};
 mdf::zephyr_hal::ZephyrWatchdog g_watchdog{DEVICE_DT_GET(DT_ALIAS(watchdog0))};
 mdf::zephyr_hal::ZephyrGpioLed g_led{GPIO_DT_SPEC_GET(DT_ALIAS(led0), gpios)};
 
-mdf::drivers::Lsm6ds3Imu g_imu{g_imu_bus};
+mdf::drivers::Lsm6ds3Imu g_imu{g_imu_bus, mdf::config::kImuCandidateAddrs};
 mdf::drivers::Ssd1306Display g_oled{g_oled_bus, mdf::config::kOledI2cAddr};
 
 #if defined(MDF_DOPPLER_SOURCE_UART)
@@ -77,6 +81,7 @@ mdf::zephyr_drivers::ZephyrAnalogDopplerSensor g_doppler{
         .mount_angle_deg = mdf::config::kDopplerMountAngleDeg,
         .alive_rms_threshold_v = 0.003f,
         .max_fs_deviation_ratio = 0.15f,
+        .max_sample_gap_us = 5000U,
         .band =
             mdf::core::DopplerBand{
                 .f_min_hz = mdf::config::kDopplerBandFminHz,
@@ -93,12 +98,13 @@ mdf::app::ControlConfig makeControlConfig() noexcept
     mdf::app::ControlConfig cfg{};
     cfg.control_div = mdf::config::kControlDiv;
     cfg.update_period_ms = mdf::config::kUpdatePeriodMs;
-    cfg.health_period_ms = mdf::config::kHealthPeriodMs;
     cfg.display_alive_timeout_ms = mdf::config::kDisplayAliveTimeoutMs;
-    cfg.imu_max_errors = mdf::config::kImuMaxErrorsBeforeReinit;
-    cfg.radar_fault_ms = mdf::config::kRadarFaultMs;
+    cfg.imu_batch_size = mdf::config::kImuBatchSize;
     cfg.imu_axis_map = mdf::config::kImuAxisMap;
     cfg.dynamics_cfg.control_hz = static_cast<float>(mdf::config::kControlHz);
+    cfg.supervision_cfg.health_period_ms = mdf::config::kHealthPeriodMs;
+    cfg.supervision_cfg.imu_max_errors_per_period = mdf::config::kImuMaxErrorsBeforeReinit;
+    cfg.supervision_cfg.radar_fault_ms = mdf::config::kRadarFaultMs;
     return cfg;
 }
 

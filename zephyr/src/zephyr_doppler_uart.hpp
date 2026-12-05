@@ -8,9 +8,9 @@
 
 #include <zephyr/device.h>
 
-#include "app/radar_parser.hpp"
 #include "config/board_config.hpp"
 #include "core/filter.hpp"
+#include "drivers/radar_parser.hpp"
 #include "drivers/sensor_interfaces.hpp"
 
 namespace mdf::zephyr_drivers {
@@ -27,6 +27,10 @@ public:
 
     [[nodiscard]] bool isReady() const noexcept override { return ready_; }
     [[nodiscard]] bool isAlive() const noexcept override { return alive_; }
+    [[nodiscard]] uint32_t faultCount() const noexcept override
+    {
+        return droppedByteCount() + parser_.linesBad();
+    }
 
     [[nodiscard]] uint32_t byteCount() const noexcept { return n_bytes_; }
     [[nodiscard]] uint32_t droppedByteCount() const noexcept
@@ -42,7 +46,7 @@ private:
     float unit_to_kmh_{1.0f};
     uint32_t timeout_ms_{config::kDopplerUartTimeoutMs};
     core::SpscRingBuffer<uint8_t, 1024U> rx_ring_{};
-    app::RadarFrameParser parser_{};
+    drivers::RadarFrameParser parser_{};
     core::RadarMeasurement pending_{};
     std::atomic<bool> rx_overflow_{false};
     std::atomic<uint32_t> dropped_bytes_{0U};

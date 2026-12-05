@@ -19,9 +19,8 @@ trap 'rm -rf "$OUT"' EXIT
     -I . -I src -o "$OUT/test_main" \
     tests/test_main.cpp \
     src/core/dsp.cpp src/core/filter.cpp \
-    src/app/control_coordinator.cpp src/app/dynamics.cpp src/app/font5x7.cpp \
-    src/app/imu_decimator.cpp src/app/radar_parser.cpp \
+    src/app/control_coordinator.cpp src/app/dynamics.cpp src/app/fault_supervisor.cpp \
+    src/app/font5x7.cpp src/app/imu_decimator.cpp \
     src/app/render.cpp src/app/speed_tracker.cpp src/app/telemetry.cpp \
-    src/drivers/analog_doppler_proc.cpp \
-    src/drivers/lsm6ds3.cpp src/drivers/ssd1306.cpp -lm
+    src/drivers/lsm6ds3.cpp src/drivers/radar_parser.cpp src/drivers/ssd1306.cpp -lm
 "$OUT/test_main"

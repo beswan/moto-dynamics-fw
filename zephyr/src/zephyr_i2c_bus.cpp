@@ -7,14 +7,19 @@
 
 namespace mdf::zephyr_hal {
 
-ZephyrI2cBus::ZephyrI2cBus(const struct device* dev) noexcept : dev_(dev) {}
+ZephyrI2cBus::ZephyrI2cBus(const struct device* dev, uint32_t baud_hz) noexcept
+    : dev_(dev), baud_hz_(baud_hz)
+{
+}
 
 void ZephyrI2cBus::recover() noexcept
 {
     if (dev_ == nullptr || !device_is_ready(dev_)) {
         return;
     }
-    if (i2c_recover_bus(dev_) == 0) {
+    (void)i2c_recover_bus(dev_);
+    const uint32_t speed = (baud_hz_ >= 400000U) ? I2C_SPEED_FAST : I2C_SPEED_STANDARD;
+    if (i2c_configure(dev_, I2C_MODE_CONTROLLER | I2C_SPEED_SET(speed)) == 0) {
         ++n_recovers_;
     }
 }
@@ -57,25 +62,14 @@ bool ZephyrI2cBus::attempt(uint8_t addr, std::span<const uint8_t> w, std::span<u
 {
     bool ok = transferOnce(addr, w, r);
     if (!ok) {
-        ++n_errors_;
-        ++consecutive_fail_;
+        recordResult(false);
         recover();
         if (allow_retry) {
             ok = transferOnce(addr, w, r);
-            if (!ok) {
-                ++consecutive_fail_;
-            } else {
-                consecutive_fail_ = 0U;
-            }
+            recordResult(ok);
         }
     } else {
-        consecutive_fail_ = 0U;
-    }
-
-    if (consecutive_fail_ > kMaxConsecutiveFailures) {
-        broken_ = true;
-    } else if (consecutive_fail_ == 0U) {
-        broken_ = false;
+        recordResult(true);
     }
     return ok;
 }
@@ -106,6 +100,11 @@ bool ZephyrI2cBus::readBurstNoRetry(uint8_t addr, uint8_t reg, std::span<uint8_t
 bool ZephyrI2cBus::writeRaw(uint8_t addr, std::span<const uint8_t> data) noexcept
 {
     return attempt(addr, data, {}, true);
+}
+
+bool ZephyrI2cBus::writeRawNoRetry(uint8_t addr, std::span<const uint8_t> data) noexcept
+{
+    return attempt(addr, data, {}, false);
 }
 
 bool ZephyrI2cBus::probe(uint8_t addr) noexcept

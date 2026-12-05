@@ -8,7 +8,7 @@ All inputs are onboard sensors — **no GPS, no Bluetooth, no phone**:
 - **Attitude / g-force**: XIAO onboard LSM6DS3TR-C 6-axis IMU
 - **Display**: SSD1306 128x64 OLED, dashboard refreshed at **10 Hz**
 
-Built without exceptions, RTTI, or dynamic heap allocation (`new`/`delete`/`malloc`), using pure virtual hardware abstractions (`II2cBus`, `IImuSensor`, `IDopplerSensor`, `IDisplay`, `IWatchdog`, `IStatusLed`) and deterministic static RTOS memory.
+Written without firmware-side C++ heap allocation (`new`/`delete`/`malloc`), exceptions, or RTTI (linking standard picolibc stdio), using pure virtual hardware abstractions (`II2cBus`, `IImuSensor`, `IDopplerSensor`, `IDisplay`, `IWatchdog`, `IStatusLed`) and deterministic static RTOS memory.
 
 ## Hardware & Wiring
 
@@ -21,20 +21,20 @@ Built without exceptions, RTTI, or dynamic heap allocation (`new`/`delete`/`mall
 | D5 | 7 | I2C1 SCL — OLED |
 | D13 | 17 | I2C0 SCL — onboard LSM6DS3TR-C IMU |
 | D14 | 16 | I2C0 SDA — onboard LSM6DS3TR-C IMU |
-| Pads | 20/21 | UART1 debug console (`115200 8N1`) |
+| Pads | 20/21 | UART1 debug console (`115200 8N1`, via `zephyr/app.overlay`) |
 | — | 25 | User LED (1 Hz heartbeat) |
 
 Mount the board with the USB-C connector pointing forward (`mdf::config::kImuAxisMap` in `config/board_config.hpp` assumes that orientation).
 
 ## Architecture (Object-Oriented Zephyr C++20)
 
-Strict acyclic layering (`core` ← `hal` ← `drivers`, `core` ← `app`, `zephyr` → all):
+Strict acyclic dependency graph (`core` & `hal` at base; `drivers` → `hal`/`core`; `app` → `core`/`hal`/`drivers` interfaces; `zephyr` → all):
 
-- **`src/core/`**: `types.hpp` (shared value objects & geometry constants), `BiquadLowPass`, `SpscRingBuffer<T, N>` (wait-free ISR-to-thread atomic ring buffer), `FftProcessor<N>`, `DopplerSpectrumEstimator<N>`
-- **`src/hal/interfaces.hpp`**: `II2cBus` (including non-retrying `readBurstNoRetry()` for streaming FIFO registers), `IWatchdog`, `IStatusLed`
-- **`src/drivers/`**: `IImuSensor`, `IDopplerSensor`, `IDisplay`, `Lsm6ds3Imu` (LSM6DS3TR-C `0x6A` & LSM6DS3 `0x69` register-verified FIFO setup + readback check), `Ssd1306Display` (dirty-span partial I2C flushing), `AnalogDopplerProcessor<N>`
-- **`src/app/`**: `ImuDecimator` (non-recursive median-of-3 spike rejection), `DynamicsEstimator`, `RadarFrameParser`, `SpeedTracker`, `FrameBuffer`, `Font5x7`, `DashboardRenderer`, `TelemetryFormatter`, `ControlCoordinator`
-- **`zephyr/src/`**: `ZephyrI2cBus`, `ZephyrWatchdog`, `ZephyrGpioLed`, `ZephyrAnalogDopplerSensor` (lock-free triple-buffered 10 kHz ADC capture), `ZephyrUartDopplerSensor` (1024-byte ISR ring buffer + overflow resync), `ZephyrMsgQueue<T, N>`, `FirmwareRunner`, and `main.cpp` composition root
+- **`src/core/`**: `types.hpp` (shared value objects & geometry constants), `MonoBitmap` (hardware-agnostic row-major 1-bpp canvas), `BiquadLowPass`, `SpscRingBuffer<T, N>` (wait-free ISR-to-thread atomic ring buffer), `FftProcessor<N>`, `DopplerSpectrumEstimator<N>`
+- **`src/hal/interfaces.hpp`**: `II2cBus` (single-owner-thread contract, non-retrying `readBurstNoRetry()` / `writeRawNoRetry()`), `IWatchdog`, `IStatusLed`
+- **`src/drivers/`**: `IImuSensor`, `IDopplerSensor`, `IDisplay`, `Lsm6ds3Imu` (LSM6DS3TR-C `0x6A` & LSM6DS3 `0x69` register-verified FIFO setup + readback check), `Ssd1306Display` (row-major to SSD1306 page packing + dirty-span flushing), `AnalogDopplerProcessor<N>`, `RadarFrameParser`
+- **`src/app/`**: `ImuDecimator` (non-recursive median-of-3 spike rejection), `DynamicsEstimator`, `SpeedTracker`, `FrameBuffer`, `Font5x7`, `DashboardRenderer`, `TelemetryFormatter`, `FaultSupervisor`, `ControlCoordinator`
+- **`zephyr/src/`**: `ZephyrI2cBus`, `ZephyrWatchdog`, `ZephyrGpioLed`, `ZephyrAnalogDopplerSensor` (lock-free triple-buffered 10 kHz ADC capture), `ZephyrUartDopplerSensor` (1024-byte ISR ring buffer + overflow resync), `ZephyrMsgQueue<T, N>`, `QueueSnapshotPublisher`, `FirmwareRunner`, and `main.cpp` composition root
 
 ## Build & Flash (Zephyr RTOS v4.5.0)
 
@@ -51,7 +51,7 @@ west flash --runner uf2
 
 ## Host Unit Tests
 
-Host tests compile with `-std=c++20 -Wall -Wextra -Werror -Wpedantic -Wconversion -Wshadow` and cover the DSP, filters, lock-free SPSC ring buffer, radar parser, speed tracker, attitude estimator, IMU decimator step/spike tracking, dashboard renderer, telemetry formatter, `ControlCoordinator`, and mocked-I2C `Lsm6ds3Imu` / `Ssd1306Display` drivers:
+Host tests compile with `-std=c++20 -Wall -Wextra -Werror -Wpedantic -Wconversion -Wshadow` and cover the DSP, filters, lock-free SPSC ring buffer, radar parser, speed tracker, attitude estimator, IMU decimator step/spike tracking, dashboard renderer, telemetry formatter, `FaultSupervisor`, `ControlCoordinator`, and mocked-I2C `Lsm6ds3Imu` / `Ssd1306Display` drivers:
 
 ```sh
 tools/run_tests.sh            # uses c++ / g++ / clang++

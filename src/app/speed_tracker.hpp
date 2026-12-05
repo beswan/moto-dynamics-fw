@@ -11,11 +11,11 @@
 namespace mdf::app {
 
 struct SpeedConfig {
-    float snap_kmh{1.0f};       // below this the bike is considered stopped
-    float hold_ms{500.0f};      // how long a lost signal is bridged
-    float settle_kmh{3.0f};     // after hold: slow enough to assume stopped
-    float tau_s{0.20f};         // tracker time constant
-    float max_accel_mps2{12.0f};// innovation gate
+    float snap_kmh{1.0f};        // below this the bike is considered stopped
+    float hold_ms{500.0f};       // how long a lost signal is bridged
+    float settle_kmh{3.0f};      // after hold: slow enough to assume stopped
+    float tau_s{0.20f};          // tracker time constant
+    float max_accel_mps2{12.0f}; // innovation gate
 };
 
 struct SpeedSnapshot {
@@ -32,7 +32,8 @@ public:
     void reset() noexcept;
 
     /// Called at the 10 Hz update rate. Pass nullptr when no new valid measurement arrived.
-    void update(const core::RadarMeasurement* meas, uint32_t now_ms, float dt_s) noexcept;
+    void update(const core::RadarMeasurement* meas, bool sensor_alive, uint32_t now_ms,
+                float dt_s) noexcept;
 
     [[nodiscard]] SpeedSnapshot snapshot() const noexcept
     {

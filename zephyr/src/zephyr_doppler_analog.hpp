@@ -2,11 +2,11 @@
  * zephyr_doppler_analog.hpp - lock-free triple-buffered analog Doppler IF sensor
  * using Zephyr ADC and continuous background sampling thread.
  *
- * Design note: Zephyr's RP2350 ADC driver currently exposes no hardware DMA/timer-paced
- * continuous scan API, so sampling runs in a dedicated priority-5 thread paced by
- * k_cycle_get_32() while control (prio 3) and display (prio 4) remain preemptible.
- * Triple-buffering eliminates inter-block stalls so FFT processing never halves the 10 Hz
- * cadence, and per-block measured sample rate + ADC error counts reject jittered blocks.
+ * Priority design note: because Zephyr's RP2350 ADC driver exposes no hardware DMA/timer
+ * continuous scan trigger and sampling runs in a busy-wait-paced loop, kSamplerPriority
+ * must remain lower (higher numeric value) than control (3) and display (4) so display
+ * refreshes cannot starve. Each captured block records measured sample rate and worst-case
+ * inter-sample preemption gap so jittered blocks are rejected deterministically.
  */
 #pragma once
 
@@ -17,6 +17,7 @@
 #include <zephyr/device.h>
 #include <zephyr/kernel.h>
 
+#include "config/app_config.hpp"
 #include "config/board_config.hpp"
 #include "drivers/analog_doppler_proc.hpp"
 #include "drivers/sensor_interfaces.hpp"
@@ -36,13 +37,22 @@ public:
     [[nodiscard]] core::DopplerTickSample takeSample(uint32_t now_ms) noexcept override;
 
     [[nodiscard]] bool isReady() const noexcept override { return initialized_; }
-    [[nodiscard]] bool isAlive() const noexcept override { return processor_.isAlive(); }
+    [[nodiscard]] bool isAlive() const noexcept override
+    {
+        return has_block_.load(std::memory_order_acquire) && !block_stale_ &&
+               processor_.isAlive();
+    }
+    [[nodiscard]] uint32_t faultCount() const noexcept override
+    {
+        return n_late_ + processor_.saturatedCount() + processor_.timingInvalidCount();
+    }
 
     [[nodiscard]] uint32_t lateCount() const noexcept { return n_late_; }
 
 private:
     struct BlockMeta {
         float measured_fs_hz{0.0f};
+        uint32_t max_gap_us{0U};
         uint32_t adc_errors{0U};
     };
 
@@ -65,6 +75,9 @@ private:
 
     struct k_thread sampler_thread_{};
     std::atomic<bool> initialized_{false};
+    std::atomic<bool> has_block_{false};
+    std::atomic<uint32_t> last_block_ms_{0U};
+    bool block_stale_{false};
     bool thread_started_{false};
     uint32_t n_late_{0U};
 };

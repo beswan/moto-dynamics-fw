@@ -18,13 +18,14 @@ target_sources(app PRIVATE
   ${MDF_ROOT}/src/core/filter.cpp
   ${MDF_ROOT}/src/app/control_coordinator.cpp
   ${MDF_ROOT}/src/app/dynamics.cpp
+  ${MDF_ROOT}/src/app/fault_supervisor.cpp
   ${MDF_ROOT}/src/app/font5x7.cpp
   ${MDF_ROOT}/src/app/imu_decimator.cpp
-  ${MDF_ROOT}/src/app/radar_parser.cpp
   ${MDF_ROOT}/src/app/render.cpp
   ${MDF_ROOT}/src/app/speed_tracker.cpp
   ${MDF_ROOT}/src/app/telemetry.cpp
   ${MDF_ROOT}/src/drivers/lsm6ds3.cpp
+  ${MDF_ROOT}/src/drivers/radar_parser.cpp
   ${MDF_ROOT}/src/drivers/ssd1306.cpp
 )
 
@@ -40,8 +41,5 @@ if(CONFIG_MDF_DOPPLER_SOURCE_UART)
   target_sources(app PRIVATE src/zephyr_doppler_uart.cpp)
   target_compile_definitions(app PRIVATE MDF_DOPPLER_SOURCE_UART)
 else()
-  target_sources(app PRIVATE
-    src/zephyr_doppler_analog.cpp
-    ${MDF_ROOT}/src/drivers/analog_doppler_proc.cpp
-  )
+  target_sources(app PRIVATE src/zephyr_doppler_analog.cpp)
 endif()
