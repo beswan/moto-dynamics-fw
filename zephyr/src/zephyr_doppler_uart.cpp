@@ -6,6 +6,9 @@
 
 namespace mdf::zephyr_drivers {
 
+static_assert(!IS_ENABLED(CONFIG_SMP),
+              "ZephyrUartDopplerSensor assumes single-core ISR preemption semantics");
+
 ZephyrUartDopplerSensor::ZephyrUartDopplerSensor(const struct device* uart_dev, float unit_to_kmh,
                                                  uint32_t timeout_ms) noexcept
     : uart_dev_(uart_dev), unit_to_kmh_(unit_to_kmh), timeout_ms_(timeout_ms)

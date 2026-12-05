@@ -41,10 +41,11 @@ inline constexpr uint8_t kCtrl2G500Dps = 0x74U;
 inline constexpr uint8_t kCtrl3CVal = 0x44U;
 // - FIFO_CTRL3: DEC_FIFO_GYRO=001 (no decimation), DEC_FIFO_XL=001 (no decimation).
 inline constexpr uint8_t kFifoCtrl3NoDecim = 0x09U;
-// - FIFO_CTRL5: ODR_FIFO=0111 (833 Hz, bits [6:3]) | FIFO_MODE=110 (continuous, bits [2:0]).
+// - FIFO_CTRL5: ODR_FIFO=0111 (833 Hz, bits [6:3]) | FIFO_MODE=110 (continuous, bits [2:0]) on both
+//   LSM6DS3TR-C (DocID030071) and plain LSM6DS3 (DocID026899 / lsm6ds3_reg.h).
 inline constexpr uint8_t kFifoCtrl5Bypass = 0x00U;
 inline constexpr uint8_t kFifoCtrl5Continuous833Hz = 0x3EU;
-// Watermark = 768 words (128 patterns, divisible by 6, safely inside TR-C's 2048-word FIFO).
+// Watermark = 768 words (128 patterns, divisible by 6; safely inside TR-C 2048-word / DS3 4096-word FIFO).
 inline constexpr uint16_t kFifoWatermarkWords = 768U;
 
 inline constexpr size_t kChunkPatterns = 8U;
@@ -173,9 +174,10 @@ bool Lsm6ds3Imu::init() noexcept
 
     const bool is_trc = (who_am_i_ == kWhoAmITrC);
     const ExpectedRegs expected{
+        // LSM6DS3TR-C (DocID030071): 11-bit FTH, STOP_ON_FTH = FIFO_CTRL4[7].
+        // Plain LSM6DS3 (DocID026899 / lsm6ds3_reg.h): 12-bit FTH, STOP_ON_FTH = CTRL4_C[0] (SIM is CTRL3_C[3]).
         .fth_lo = static_cast<uint8_t>(kFifoWatermarkWords & 0xFFU),
         .fth_hi = static_cast<uint8_t>((kFifoWatermarkWords >> 8U) & (is_trc ? 0x07U : 0x0FU)),
-        // On LSM6DS3TR-C/LSM6DSL STOP_ON_FTH lives in FIFO_CTRL4[7]; on plain LSM6DS3 it is CTRL4_C[0].
         .fifo_ctrl4 = static_cast<uint8_t>(is_trc ? 0x80U : 0x00U),
         .ctrl1_xl = is_trc ? kCtrl1XlTrC : kCtrl1XlPlain,
         .ctrl4_c = static_cast<uint8_t>(is_trc ? 0x00U : 0x01U),

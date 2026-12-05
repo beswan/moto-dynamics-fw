@@ -12,6 +12,9 @@
 
 namespace mdf::zephyr_rtos {
 
+static_assert(!IS_ENABLED(CONFIG_SMP),
+              "ZephyrMsgQueue::pushOverwriteOldest k_sched_lock requires uniprocessor build");
+
 template <typename T, size_t Depth>
 class ZephyrMsgQueue {
     static_assert(Depth >= 1U, "ZephyrMsgQueue Depth must be >= 1");
