@@ -6,6 +6,7 @@
 #include <zephyr/device.h>
 #include <zephyr/devicetree.h>
 #include <zephyr/drivers/gpio.h>
+#include <zephyr/drivers/pinctrl.h>
 
 #include "config/app_config.hpp"
 #include "config/board_config.hpp"
@@ -57,10 +58,27 @@ void printBootBanner(const mdf::drivers::IImuSensor& imu,
     std::printf("# telemetry: t_ms,speed_kmh,speed_valid,roll_deg,pitch_deg,yaw_dps,g_long,g_lat,snr_db\n");
 }
 
-mdf::zephyr_hal::ZephyrI2cBus g_imu_bus{DEVICE_DT_GET(DT_NODELABEL(i2c0)),
-                                       mdf::config::kImuI2cBaud};
-mdf::zephyr_hal::ZephyrI2cBus g_oled_bus{DEVICE_DT_GET(DT_NODELABEL(i2c1)),
-                                        mdf::config::kOledI2cBaud};
+PINCTRL_DT_DEFINE(DT_NODELABEL(i2c0));
+PINCTRL_DT_DEFINE(DT_NODELABEL(i2c1));
+
+mdf::zephyr_hal::ZephyrI2cBus g_imu_bus{
+    DEVICE_DT_GET(DT_NODELABEL(i2c0)),
+    mdf::config::kImuI2cBaud,
+    mdf::zephyr_hal::I2cRecoveryPins{
+        .sda = GPIO_DT_SPEC_GET(DT_PATH(zephyr_user), imu_sda_gpios),
+        .scl = GPIO_DT_SPEC_GET(DT_PATH(zephyr_user), imu_scl_gpios),
+        .pcfg = PINCTRL_DT_DEV_CONFIG_GET(DT_NODELABEL(i2c0)),
+    },
+};
+mdf::zephyr_hal::ZephyrI2cBus g_oled_bus{
+    DEVICE_DT_GET(DT_NODELABEL(i2c1)),
+    mdf::config::kOledI2cBaud,
+    mdf::zephyr_hal::I2cRecoveryPins{
+        .sda = GPIO_DT_SPEC_GET(DT_PATH(zephyr_user), oled_sda_gpios),
+        .scl = GPIO_DT_SPEC_GET(DT_PATH(zephyr_user), oled_scl_gpios),
+        .pcfg = PINCTRL_DT_DEV_CONFIG_GET(DT_NODELABEL(i2c1)),
+    },
+};
 mdf::zephyr_hal::ZephyrWatchdog g_watchdog{DEVICE_DT_GET(DT_ALIAS(watchdog0))};
 mdf::zephyr_hal::ZephyrGpioLed g_led{GPIO_DT_SPEC_GET(DT_ALIAS(led0), gpios)};
 
@@ -82,9 +100,6 @@ mdf::zephyr_drivers::ZephyrAnalogDopplerSensor g_doppler{
         .full_scale_v = mdf::config::kDopplerAdcFullScaleV,
         .hz_per_kmh = mdf::config::kDopplerHzPerKmh,
         .mount_angle_deg = mdf::config::kDopplerMountAngleDeg,
-        .alive_rms_threshold_v = 0.003f,
-        .max_fs_deviation_ratio = 0.15f,
-        .max_sample_gap_us = 5000U,
         .band =
             mdf::core::DopplerBand{
                 .f_min_hz = mdf::config::kDopplerBandFminHz,

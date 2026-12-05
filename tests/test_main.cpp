@@ -21,6 +21,7 @@
 #include "core/dsp.hpp"
 #include "core/filter.hpp"
 #include "core/mono_bitmap.hpp"
+#include "core/triple_buffer.hpp"
 #include "drivers/analog_doppler_proc.hpp"
 #include "drivers/lsm6ds3.hpp"
 #include "drivers/radar_parser.hpp"
@@ -175,6 +176,24 @@ void testFilterAndRingBuffer()
     CHECK(ring.push(99U));
     ring.clear();
     CHECK(ring.empty());
+
+    // TripleBuffer lock-free 3-slot mailbox: overwrite latest without tearing active reads
+    mdf::core::TripleBuffer<uint32_t> tb{};
+    uint32_t tb_out = 0U;
+    CHECK(!tb.hasPending() && !tb.consume(tb_out));
+    tb.producerSlot() = 11U;
+    tb.publish();
+    tb.producerSlot() = 22U;
+    tb.publish(); // overwrites unconsumed 11U cleanly
+    CHECK(tb.hasPending() && tb.consume(tb_out) && tb_out == 22U);
+    CHECK(!tb.hasPending() && !tb.consume(tb_out));
+    for (uint32_t i = 100U; i < 120U; ++i) {
+        tb.producerSlot() = i;
+        tb.publish();
+        CHECK(tb.consume(tb_out) && tb_out == i);
+    }
+    tb.reset(77U);
+    CHECK(!tb.hasPending());
 }
 
 void testRadarParser()
@@ -582,9 +601,6 @@ void testImuDecimatorStepAndAnalogProcessor()
         .full_scale_v = 3.3f,
         .hz_per_kmh = 19.49f,
         .mount_angle_deg = 35.0f,
-        .alive_rms_threshold_v = 0.003f,
-        .max_fs_deviation_ratio = 0.15f,
-        .max_sample_gap_us = 5000U,
         .band = mdf::core::DopplerBand{30.0f, 4500.0f, 8.0f, 0.02f},
     });
     CHECK(proc.isConfigured());
@@ -608,6 +624,10 @@ void testImuDecimatorStepAndAnalogProcessor()
 
     const auto gap_meas = proc.processBlock(samples, 10000.0f, 8000U, 0U, 850U);
     CHECK(!gap_meas.valid && proc.timingInvalidCount() == 2U);
+
+    // Zero or invalid measured sample rate must fail closed instead of assuming nominal rate
+    const auto zero_fs_meas = proc.processBlock(samples, 0.0f, 100U, 0U, 875U);
+    CHECK(!zero_fs_meas.valid && proc.timingInvalidCount() == 3U);
 
     for (size_t i = 0U; i < samples.size(); ++i) {
         if ((i % 10U) == 0U) {
@@ -734,13 +754,24 @@ void testMockedDrivers()
     CHECK(trc_bus.regs[0x09U] == 0x80U);
     CHECK(trc_bus.regs[0x0AU] == 0x3EU);
 
-    // Misaligned words (% 6 != 0) or huge backlog (> out.size() + 4) trigger fast resync
+    // Transient partial FIFO words floor to complete patterns without flushing live data;
+    // sustained partial-only reads (5x) or huge backlog (> out.size() + 4) trigger fast resync.
     trc_bus.regs[0x3AU] = 7U;
     trc_bus.regs[0x3BU] = 0U;
     std::array<mdf::core::ImuRawSample, 4> trc_batch{};
-    const auto misaligned = trc_imu.readBatch(trc_batch);
-    CHECK(misaligned.has_value() && *misaligned == 0U && trc_imu.overrunCount() == 1U);
+    const auto partial_ok = trc_imu.readBatch(trc_batch);
+    CHECK(partial_ok.has_value() && *partial_ok == 1U && trc_imu.overrunCount() == 0U);
+    CHECK(trc_bus.no_retry_read_calls == 1U);
 
+    trc_bus.regs[0x3AU] = 3U; // partial-only (< 6 words)
+    for (int i = 0; i < 4; ++i) {
+        const auto p = trc_imu.readBatch(trc_batch);
+        CHECK(p.has_value() && *p == 0U && trc_imu.overrunCount() == 0U);
+    }
+    const auto sustained_partial = trc_imu.readBatch(trc_batch);
+    CHECK(sustained_partial.has_value() && *sustained_partial == 0U && trc_imu.overrunCount() == 1U);
+
+    trc_bus.no_retry_read_calls = 0U;
     trc_bus.regs[0x3AU] = 120U; // 20 patterns > 4 + 4 max skip -> resync immediately
     const auto huge_backlog = trc_imu.readBatch(trc_batch);
     CHECK(huge_backlog.has_value() && *huge_backlog == 0U && trc_imu.overrunCount() == 2U);
@@ -795,6 +826,9 @@ void testMockedDrivers()
     }
     CHECK(!imu.isHealthy());
     CHECK(!imu.readBatch(batch).has_value()); // unhealthy -> std::nullopt per IImuSensor contract
+    const uint32_t err_before_reinit = imu.errorCount();
+    CHECK(!imu.init());
+    CHECK(imu.errorCount() == err_before_reinit); // cumulative errors stay monotonic across failed init
 
     // SSD1306 row-major -> page-packing translation + writeRawNoRetry verification
     MockI2cBus oled_bus{};
@@ -1050,6 +1084,27 @@ void testSupervisorAndCoordinator()
     CHECK(pub.snaps.back().fault_count >= 7U);
     coord.stepTick(20000U, 1000U, 20000U, 7U);
     CHECK(doppler.init_calls == 2U && doppler.isHealthy());
+
+    // Boot-before-first-sample starvation: zero samples past imu_stale_ms drops imu_ok even before 2 s reinit
+    FakeImu dry_imu{};
+    dry_imu.stall_fifo = true;
+    FakeDoppler ok_doppler{};
+    ok_doppler.init_calls = 0U;
+    FakeWatchdog wdt2{};
+    FakeLed led2{};
+    FakePublisher pub2{};
+    mdf::app::ControlCoordinator coord2(dry_imu, ok_doppler, wdt2, led2, pub2, cfg);
+    for (uint32_t ms = 0U; ms <= 400U; ++ms) {
+        coord2.stepTick(ms, 1000U, ms);
+    }
+    CHECK(!pub2.snaps.back().status.imu_ok);
+
+    // Permanently wedged radar stops spamming init() after max_radar_reinit_attempts (3)
+    for (uint32_t sec = 1U; sec <= 10U; ++sec) {
+        ok_doppler.healthy = false;
+        coord2.stepTick(sec * 1000U, 1000U, sec * 1000U);
+    }
+    CHECK(ok_doppler.init_calls <= cfg.supervision_cfg.max_radar_reinit_attempts);
 }
 
 } // namespace

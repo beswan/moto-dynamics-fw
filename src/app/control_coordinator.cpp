@@ -45,6 +45,8 @@ void ControlCoordinator::reset() noexcept
     ctrl_accum_us_ = 0U;
     ctrl_started_ = false;
     imu_sample_seen_ = false;
+    imu_clock_started_ = false;
+    imu_window_start_ms_ = 0U;
     last_imu_sample_ms_ = 0U;
     update_started_ = false;
     last_update_ms_ = 0U;
@@ -54,7 +56,11 @@ void ControlCoordinator::reset() noexcept
 bool ControlCoordinator::isImuDataFresh(uint32_t now_ms) const noexcept
 {
     if (!imu_sample_seen_) {
-        return true;
+        if (!imu_clock_started_) {
+            return true;
+        }
+        return static_cast<int32_t>(now_ms - imu_window_start_ms_) <=
+               static_cast<int32_t>(cfg_.imu_stale_ms);
     }
     return static_cast<int32_t>(now_ms - last_imu_sample_ms_) <=
            static_cast<int32_t>(cfg_.imu_stale_ms);
@@ -62,6 +68,10 @@ bool ControlCoordinator::isImuDataFresh(uint32_t now_ms) const noexcept
 
 void ControlCoordinator::drainImuAndPollDoppler(uint32_t now_ms) noexcept
 {
+    if (!imu_clock_started_) {
+        imu_clock_started_ = true;
+        imu_window_start_ms_ = now_ms;
+    }
     if (imu_.isHealthy()) {
         const auto batch_span =
             std::span<core::ImuRawSample>(raw_batch_.data(), cfg_.imu_batch_size);
@@ -161,13 +171,15 @@ void ControlCoordinator::stepTick(uint32_t now_ms, uint32_t step_us, uint32_t di
         watchdog_.feed();
     }
 
-    const auto sup = supervisor_.tick(now_ms, display_fault_count);
+    const auto sup = supervisor_.tick(now_ms);
     if (sup.imu_reinitialized) {
         decimator_.configure(cfg_.imu_axis_map, imu_.scale());
         dynamics_.reset();
         ctrl_started_ = false;
         ctrl_accum_us_ = 0U;
         imu_sample_seen_ = false;
+        imu_clock_started_ = true;
+        imu_window_start_ms_ = now_ms;
         last_imu_sample_ms_ = now_ms;
     }
     if (sup.radar_reinitialized) {

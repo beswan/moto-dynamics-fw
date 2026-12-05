@@ -21,6 +21,7 @@ void FaultSupervisor::reset() noexcept
     imu_stale_ticks_ = 0U;
     radar_fault_pending_ = false;
     radar_fault_since_ms_ = 0U;
+    radar_reinit_streak_ = 0U;
     reinit_count_ = 0U;
     external_display_faults_ = 0U;
 }
@@ -43,10 +44,9 @@ SensorHealthSnapshot FaultSupervisor::evaluateSensorHealth(bool imu_data_fresh) 
     };
 }
 
-SupervisionResult FaultSupervisor::tick(uint32_t now_ms, uint32_t display_faults) noexcept
+SupervisionResult FaultSupervisor::tick(uint32_t now_ms) noexcept
 {
     SupervisionResult res{};
-    external_display_faults_ = display_faults;
 
     if (!started_) {
         started_ = true;
@@ -81,33 +81,42 @@ SupervisionResult FaultSupervisor::tick(uint32_t now_ms, uint32_t display_faults
         cfg_.imu_max_stale_periods > 0U && imu_stale_ticks_ >= cfg_.imu_max_stale_periods;
 
     // Runs synchronously on control thread to preserve single-thread I2C bus ownership;
-    // init() bounds bus errors and step_us accumulation absorbs any recovery latency cleanly.
+    // init() enforces a tight bus-error budget and never stacks Doppler recovery in the same tick.
+    bool attempted_imu_recovery = false;
     if (!imu_.isHealthy() || delta_imu_errors > cfg_.imu_max_errors_per_period || imu_starved) {
+        attempted_imu_recovery = true;
         if (imu_.init()) {
             res.imu_reinitialized = true;
-            prev_imu_errors_ = 0U;
+            prev_imu_errors_ = imu_.errorCount();
             prev_imu_samples_ = imu_.sampleCount();
             imu_stale_ticks_ = 0U;
             ++reinit_count_;
         }
     }
 
-    if (!doppler_.isReady() || !doppler_.isHealthy()) {
-        if (!radar_fault_pending_) {
-            radar_fault_pending_ = true;
-            radar_fault_since_ms_ = now_ms;
-        } else if (static_cast<int32_t>(now_ms - radar_fault_since_ms_) >=
-                   static_cast<int32_t>(cfg_.radar_fault_ms)) {
-            if (doppler_.init()) {
-                res.radar_reinitialized = true;
-                radar_fault_pending_ = false;
-                ++reinit_count_;
-            } else {
+    if (doppler_.isReady() && doppler_.isHealthy()) {
+        radar_fault_pending_ = false;
+        radar_reinit_streak_ = 0U;
+    } else {
+        const bool attempts_remaining = cfg_.max_radar_reinit_attempts == 0U ||
+                                        radar_reinit_streak_ < cfg_.max_radar_reinit_attempts;
+        if (attempts_remaining) {
+            if (!radar_fault_pending_) {
+                radar_fault_pending_ = true;
                 radar_fault_since_ms_ = now_ms;
+            } else if (!attempted_imu_recovery &&
+                       static_cast<int32_t>(now_ms - radar_fault_since_ms_) >=
+                           static_cast<int32_t>(cfg_.radar_fault_ms)) {
+                ++radar_reinit_streak_;
+                if (doppler_.init()) {
+                    res.radar_reinitialized = true;
+                    radar_fault_pending_ = false;
+                    ++reinit_count_;
+                } else {
+                    radar_fault_since_ms_ = now_ms;
+                }
             }
         }
-    } else {
-        radar_fault_pending_ = false;
     }
 
     return res;

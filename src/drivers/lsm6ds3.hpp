@@ -56,7 +56,7 @@ private:
     [[nodiscard]] bool readByte(uint8_t reg, uint8_t& val) noexcept;
     [[nodiscard]] bool writeByte(uint8_t reg, uint8_t val) noexcept;
     [[nodiscard]] bool resyncFifo() noexcept;
-    [[nodiscard]] bool verifyRegisters(const ExpectedRegs& expected) noexcept;
+    [[nodiscard]] bool verifyRegisters(const ExpectedRegs& expected, uint32_t start_errs) noexcept;
 
     hal::II2cBus& bus_;
     std::array<uint8_t, 2> candidate_addrs_;
@@ -67,6 +67,7 @@ private:
     uint32_t n_errors_{0U};
     uint32_t n_overrun_{0U};
     uint32_t consecutive_read_errors_{0U};
+    uint32_t partial_only_streak_{0U};
 };
 
 } // namespace mdf::drivers

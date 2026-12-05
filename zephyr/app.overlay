@@ -14,12 +14,20 @@
  * firmware.
  */
 
+#include <zephyr/dt-bindings/gpio/gpio.h>
 #include <zephyr/dt-bindings/i2c/i2c.h>
 
 / {
 	chosen {
 		zephyr,console = &uart1;
 		zephyr,shell-uart = &uart1;
+	};
+
+	zephyr,user {
+		imu-sda-gpios = <&gpio0 16 GPIO_ACTIVE_HIGH>;
+		imu-scl-gpios = <&gpio0 17 GPIO_ACTIVE_HIGH>;
+		oled-sda-gpios = <&gpio0 6 GPIO_ACTIVE_HIGH>;
+		oled-scl-gpios = <&gpio0 7 GPIO_ACTIVE_HIGH>;
 	};
 };
 

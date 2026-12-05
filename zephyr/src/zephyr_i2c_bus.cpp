@@ -1,14 +1,17 @@
 #include "zephyr_i2c_bus.hpp"
 
 #include <array>
+#include <cerrno>
 #include <cstring>
 
 #include <zephyr/drivers/i2c.h>
+#include <zephyr/kernel.h>
 
 namespace mdf::zephyr_hal {
 
-ZephyrI2cBus::ZephyrI2cBus(const struct device* dev, uint32_t baud_hz) noexcept
-    : dev_(dev), baud_hz_(baud_hz)
+ZephyrI2cBus::ZephyrI2cBus(const struct device* dev, uint32_t baud_hz,
+                           const I2cRecoveryPins& recovery_pins) noexcept
+    : dev_(dev), baud_hz_(baud_hz), recovery_pins_(recovery_pins)
 {
 }
 
@@ -17,10 +20,53 @@ void ZephyrI2cBus::recover() noexcept
     if (dev_ == nullptr || !device_is_ready(dev_)) {
         return;
     }
-    const int rec_rc = i2c_recover_bus(dev_);
+
+    // DesignWare I2C has no generic recovery callback on RP2350, so pulse up to
+    // 9 open-drain SCL clocks + STOP on GPIO before rebinding pinctrl to I2C.
+    bool bus_cleared = false;
+    if (recovery_pins_.pcfg != nullptr && gpio_is_ready_dt(&recovery_pins_.sda) &&
+        gpio_is_ready_dt(&recovery_pins_.scl)) {
+        // Brief sched lock (<100 us) protects shared gpio0 single_ended_mask across
+        // mdf_control (i2c0) and mdf_display (i2c1) threads without blocking ADC ISRs.
+        k_sched_lock();
+        const int sda_cfg_rc = gpio_pin_configure_dt(
+            &recovery_pins_.sda, GPIO_INPUT | GPIO_PULL_UP);
+        const int scl_cfg_rc = gpio_pin_configure_dt(
+            &recovery_pins_.scl, GPIO_OUTPUT_HIGH | GPIO_OPEN_DRAIN | GPIO_PULL_UP);
+        if (sda_cfg_rc == 0 && scl_cfg_rc == 0) {
+            for (int pulse = 0; pulse < 9; ++pulse) {
+                if (gpio_pin_get_dt(&recovery_pins_.sda) > 0) {
+                    break;
+                }
+                (void)gpio_pin_set_dt(&recovery_pins_.scl, 0);
+                k_busy_wait(5U);
+                (void)gpio_pin_set_dt(&recovery_pins_.scl, 1);
+                k_busy_wait(5U);
+            }
+            // Pull SCL low first before driving SDA low so STOP never begins with a bogus START.
+            (void)gpio_pin_set_dt(&recovery_pins_.scl, 0);
+            k_busy_wait(5U);
+            if (gpio_pin_configure_dt(
+                    &recovery_pins_.sda, GPIO_OUTPUT_LOW | GPIO_OPEN_DRAIN | GPIO_PULL_UP) == 0) {
+                (void)gpio_pin_set_dt(&recovery_pins_.sda, 0);
+                k_busy_wait(5U);
+                (void)gpio_pin_set_dt(&recovery_pins_.scl, 1);
+                k_busy_wait(5U);
+                (void)gpio_pin_set_dt(&recovery_pins_.sda, 1);
+                k_busy_wait(5U);
+            }
+            (void)gpio_pin_configure_dt(&recovery_pins_.sda, GPIO_INPUT | GPIO_PULL_UP);
+            bus_cleared = (gpio_pin_get_dt(&recovery_pins_.sda) > 0);
+        }
+        if (pinctrl_apply_state(recovery_pins_.pcfg, PINCTRL_STATE_DEFAULT) != 0) {
+            bus_cleared = false;
+        }
+        k_sched_unlock();
+    }
+
     const uint32_t speed = (baud_hz_ >= 400000U) ? I2C_SPEED_FAST : I2C_SPEED_STANDARD;
     const int cfg_rc = i2c_configure(dev_, I2C_MODE_CONTROLLER | I2C_SPEED_SET(speed));
-    if (rec_rc == 0 && cfg_rc == 0) {
+    if (bus_cleared && cfg_rc == 0) {
         ++n_recovers_;
     }
 }
@@ -115,8 +161,14 @@ bool ZephyrI2cBus::probe(uint8_t addr) noexcept
         return false;
     }
     uint8_t dummy = 0U;
-    if (i2c_read(dev_, &dummy, 1U, addr) != 0) {
-        // Unpopulated candidate addresses NACK legitimately during discovery.
+    const int rc = i2c_read(dev_, &dummy, 1U, addr);
+    if (rc != 0) {
+        // Timeout/bus contention indicates a bus fault; plain address NACK during candidate
+        // discovery (-EIO) is expected for unpopulated addresses and must not penalize health.
+        if (rc == -ETIMEDOUT || rc == -EBUSY) {
+            recordResult(false);
+            recover();
+        }
         return false;
     }
     recordResult(true);

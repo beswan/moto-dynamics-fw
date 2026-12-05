@@ -33,7 +33,7 @@ public:
     [[nodiscard]] bool isAlive() const noexcept override { return alive_; }
     [[nodiscard]] uint32_t faultCount() const noexcept override
     {
-        return droppedByteCount() + parser_.linesBad() +
+        return fault_offset_ + droppedByteCount() + parser_.linesBad() +
                uart_errs_.load(std::memory_order_relaxed);
     }
 
@@ -64,6 +64,7 @@ private:
     bool alive_{false};
     uint32_t n_bytes_{0U};
     uint32_t last_byte_ms_{0U};
+    uint32_t fault_offset_{0U};
 };
 
 } // namespace mdf::zephyr_drivers

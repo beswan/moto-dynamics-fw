@@ -51,7 +51,13 @@ inline constexpr size_t kChunkPatterns = 8U;
 inline constexpr size_t kMaxSkipPatterns = 4U;
 inline constexpr size_t kBytesPerPattern = 12U;
 inline constexpr uint32_t kMaxConsecutiveReadErrors = 5U;
-inline constexpr uint32_t kMaxInitBusErrors = 4U;
+inline constexpr uint32_t kMaxInitBusErrors = 2U;
+inline constexpr uint32_t kMaxPartialOnlyStreak = 5U;
+
+struct RegPair {
+    Reg reg;
+    uint8_t val;
+};
 
 [[nodiscard]] constexpr bool isSupportedWhoAmI(uint8_t who) noexcept
 {
@@ -87,28 +93,31 @@ bool Lsm6ds3Imu::resyncFifo() noexcept
            writeByte(regAddr(Reg::kFifoCtrl5), kFifoCtrl5Continuous833Hz);
 }
 
-bool Lsm6ds3Imu::verifyRegisters(const ExpectedRegs& expected) noexcept
+bool Lsm6ds3Imu::verifyRegisters(const ExpectedRegs& expected, uint32_t start_errs) noexcept
 {
-    uint8_t fifo1 = 0U;
-    uint8_t fifo2 = 0U;
-    uint8_t fifo3 = 0U;
-    uint8_t fifo4 = 0U;
-    uint8_t fifo5 = 0U;
-    uint8_t ctrl1 = 0U;
-    uint8_t ctrl2 = 0U;
-    uint8_t ctrl3 = 0U;
-    uint8_t ctrl4 = 0U;
-    uint8_t ctrl6 = 0U;
-    return readByte(regAddr(Reg::kFifoCtrl1), fifo1) && fifo1 == expected.fth_lo &&
-           readByte(regAddr(Reg::kFifoCtrl2), fifo2) && fifo2 == expected.fth_hi &&
-           readByte(regAddr(Reg::kFifoCtrl3), fifo3) && fifo3 == kFifoCtrl3NoDecim &&
-           readByte(regAddr(Reg::kFifoCtrl4), fifo4) && fifo4 == expected.fifo_ctrl4 &&
-           readByte(regAddr(Reg::kFifoCtrl5), fifo5) && fifo5 == kFifoCtrl5Continuous833Hz &&
-           readByte(regAddr(Reg::kCtrl1Xl), ctrl1) && ctrl1 == expected.ctrl1_xl &&
-           readByte(regAddr(Reg::kCtrl2G), ctrl2) && ctrl2 == kCtrl2G500Dps &&
-           readByte(regAddr(Reg::kCtrl3C), ctrl3) && ctrl3 == kCtrl3CVal &&
-           readByte(regAddr(Reg::kCtrl4C), ctrl4) && ctrl4 == expected.ctrl4_c &&
-           readByte(regAddr(Reg::kCtrl6C), ctrl6) && ctrl6 == expected.ctrl6_c;
+    const std::array<RegPair, 10> checks{{
+        {Reg::kFifoCtrl1, expected.fth_lo},
+        {Reg::kFifoCtrl2, expected.fth_hi},
+        {Reg::kFifoCtrl3, kFifoCtrl3NoDecim},
+        {Reg::kFifoCtrl4, expected.fifo_ctrl4},
+        {Reg::kFifoCtrl5, kFifoCtrl5Continuous833Hz},
+        {Reg::kCtrl1Xl, expected.ctrl1_xl},
+        {Reg::kCtrl2G, kCtrl2G500Dps},
+        {Reg::kCtrl3C, kCtrl3CVal},
+        {Reg::kCtrl4C, expected.ctrl4_c},
+        {Reg::kCtrl6C, expected.ctrl6_c},
+    }};
+
+    for (const auto& check : checks) {
+        if ((bus_.errorCount() - start_errs) >= kMaxInitBusErrors) {
+            return false;
+        }
+        uint8_t val = 0U;
+        if (!readByte(regAddr(check.reg), val) || val != check.val) {
+            return false;
+        }
+    }
+    return true;
 }
 
 bool Lsm6ds3Imu::init() noexcept
@@ -117,9 +126,8 @@ bool Lsm6ds3Imu::init() noexcept
     who_am_i_ = 0U;
     ok_ = false;
     n_samples_ = 0U;
-    n_errors_ = 0U;
-    n_overrun_ = 0U;
     consecutive_read_errors_ = 0U;
+    partial_only_streak_ = 0U;
 
     const uint32_t start_errs = bus_.errorCount();
     const auto withinBudget = [&]() noexcept {
@@ -174,20 +182,28 @@ bool Lsm6ds3Imu::init() noexcept
         .ctrl6_c = 0x00U,
     };
 
-    bool ok = withinBudget();
-    ok = ok && writeByte(regAddr(Reg::kFifoCtrl5), kFifoCtrl5Bypass);
-    ok = ok && writeByte(regAddr(Reg::kCtrl3C), kCtrl3CVal);
-    ok = ok && writeByte(regAddr(Reg::kFifoCtrl1), expected.fth_lo);
-    ok = ok && writeByte(regAddr(Reg::kFifoCtrl2), expected.fth_hi);
-    ok = ok && writeByte(regAddr(Reg::kFifoCtrl3), kFifoCtrl3NoDecim);
-    ok = ok && writeByte(regAddr(Reg::kFifoCtrl4), expected.fifo_ctrl4);
-    ok = ok && writeByte(regAddr(Reg::kCtrl6C), expected.ctrl6_c); // high-performance accel mode
-    ok = ok && writeByte(regAddr(Reg::kCtrl4C), expected.ctrl4_c);
-    ok = ok && writeByte(regAddr(Reg::kCtrl1Xl), expected.ctrl1_xl);
-    ok = ok && writeByte(regAddr(Reg::kCtrl2G), kCtrl2G500Dps);
-    ok = ok && writeByte(regAddr(Reg::kFifoCtrl5), kFifoCtrl5Continuous833Hz);
-    ok = ok && verifyRegisters(expected);
-    ok_ = ok;
+    const std::array<RegPair, 11> writes{{
+        {Reg::kFifoCtrl5, kFifoCtrl5Bypass},
+        {Reg::kCtrl3C, kCtrl3CVal},
+        {Reg::kFifoCtrl1, expected.fth_lo},
+        {Reg::kFifoCtrl2, expected.fth_hi},
+        {Reg::kFifoCtrl3, kFifoCtrl3NoDecim},
+        {Reg::kFifoCtrl4, expected.fifo_ctrl4},
+        {Reg::kCtrl6C, expected.ctrl6_c},
+        {Reg::kCtrl4C, expected.ctrl4_c},
+        {Reg::kCtrl1Xl, expected.ctrl1_xl},
+        {Reg::kCtrl2G, kCtrl2G500Dps},
+        {Reg::kFifoCtrl5, kFifoCtrl5Continuous833Hz},
+    }};
+
+    for (const auto& entry : writes) {
+        if (!withinBudget() || !writeByte(regAddr(entry.reg), entry.val)) {
+            ok_ = false;
+            return false;
+        }
+    }
+
+    ok_ = verifyRegisters(expected, start_errs);
     return ok_;
 }
 
@@ -214,13 +230,31 @@ std::optional<size_t> Lsm6ds3Imu::readBatch(std::span<core::ImuRawSample> out) n
         static_cast<uint16_t>(st[0] | (static_cast<uint16_t>(st[1] & hi_mask) << 8U));
     if (words == 0U) {
         consecutive_read_errors_ = 0U;
+        partial_only_streak_ = 0U;
         return size_t{0};
     }
 
-    // Misaligned stream or large backlog: resync immediately in two register writes so we
-    // never stall the 1 kHz control loop draining stale FIFO samples.
+    // Floor to complete 6-word patterns; leave transient partial words untouched in FIFO so
+    // interleaved gyro/accel updates complete cleanly, and resync only on sustained stalls or backlog.
     const size_t patterns = static_cast<size_t>(words) / 6U;
-    if ((words % 6U) != 0U || patterns > (out.size() + kMaxSkipPatterns)) {
+    if (patterns == 0U) {
+        consecutive_read_errors_ = 0U;
+        if (++partial_only_streak_ >= kMaxPartialOnlyStreak) {
+            partial_only_streak_ = 0U;
+            ++n_overrun_;
+            if (!resyncFifo()) {
+                ++n_errors_;
+                if (++consecutive_read_errors_ >= kMaxConsecutiveReadErrors) {
+                    ok_ = false;
+                }
+                return std::nullopt;
+            }
+        }
+        return size_t{0};
+    }
+
+    partial_only_streak_ = 0U;
+    if (patterns > (out.size() + kMaxSkipPatterns)) {
         ++n_overrun_;
         if (!resyncFifo()) {
             ++n_errors_;
